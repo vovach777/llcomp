@@ -28,3 +28,5 @@ ns/px, Kodak 24 (agent: Xeon model 173, 9.4 Mpx; Claude: Xeon 2.3 GHz, Kodak 500
   registers (D2r) is worth another 12%.
 - The context map is ~46% of the honest decode step (critical path); the model lookup is of the same size.
 - Not done: D3, a real rANS step per lane (rc64 rans16x16 is the starting point).
+
+Note (2026-11-27): `sgnv` here returns 0 for g < 0 (MED sign bug, found in round 3); timings are unaffected, symbol statistics differ. Fixed in wave3/.

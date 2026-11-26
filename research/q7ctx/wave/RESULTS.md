@@ -31,3 +31,5 @@ Intel Xeon @ 2.3 GHz (AVX-512 VBMI), 1 core, Kodak 24 resized to 500x500 (6 Mpx)
 - 32 lanes vs 16: x1.5.
 - Two interleaved waves (planes) do not help.
 - Stream reading A costs x2.3 over C, B/2 x2.8 (not x4-5): still the main open format question.
+
+Note (2026-11-27): `sgnv` here returns 0 for g < 0 (MED sign bug, found in round 3); timings are unaffected, symbol statistics differ. Fixed in wave3/.
