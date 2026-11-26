@@ -22,3 +22,17 @@ best of 15 per image, 3 runs. Same machine, same run: compare ratios only, not a
 Checks: vltest.cpp, the 16-lane kernel and LUT1_FOLD against GOLDEN_G8: 0 / 2058, LUT1_FOLD 0 bad.
 Fixed in Qwen's 16-lane kernel (vl.inc): the third blend tested k & 192 (true for every k >= 64) -> 924 / 2058 wrong;
 now blend by bit 6 inside each 128-byte half, then by bit 7. Also a const void* -> const __m256i* cast (did not compile).
+
+## Second machine (Qwen agent, 2026-11-26)
+
+Intel Xeon family 6 model 173 (Granite Rapids class), KVM, g++ 12.2, cff69ca, 1 core. All three checks passed
+(golden 67914/0, VL 0/2058 + LUT1_FOLD 0, 32-lane gather == Argon). Median of 3 runs, ns/px (ratio to Argon):
+
+| encoder | Kodak 24 (9.4 Mpx) | screens full12 (75 Mpx, runs 4-6) |
+|---|---|---|
+| Argon AVX2 16, gather | 2.095 (1.00) | 2.367 (1.00) |
+| 16 lanes, two-stage (VL) | 2.364 (0.89) | 2.617 (0.90) |
+| 32 lanes, gather | 1.851 (1.13) | 2.191 (1.08) |
+| 32 lanes, two-stage | 1.711 (1.22) | 2.003 (1.18) |
+
+Same picture as the first Xeon: two-stage loses at 16 lanes, wins x1.18-1.22 at 32. AMD (Zen 4/5) still unmeasured.
