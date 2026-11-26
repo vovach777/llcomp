@@ -37,3 +37,13 @@ sign of the first nonzero of qa, qb, qd; for qa = qb = 0 the flip comes from qd)
 - B is the AVX2 option at ~0.3% / 0.6%.
 
 `q7ctx_abs_clic585_v1.txt`: the same run without `--zz` (v in |e|); 4-D differs from the reference, the map ranking is the same.
+
+## Runtime tables: `--lut K`
+
+    python3 research/q7ctx/llcomp_q7d_ctx.py <585 png> --e3 --zz --v max3 --fix --lut 12 -o q7ctx
+
+trains the two-stage map on ALL files (the table that goes into the codec) and writes `<o>_lut.h`:
+`LUT1[2][64]` (0-based sector s = (3-qa)*7 + (qb+3) -> (cls << 1) | flip; the flat sector qa = qb = 0 is **s = 24**,
+flip 0 there, the runtime takes the flip from qd < 0), `LUT2_G<g>[2][256]` (key2 = (cls*7 + qd' + 3)*3 + level ->
+group renumbered by mean |e|) and `GOLDEN_G<g>[2][1029]` (group of every cell c = (s*7 + dc)*3 + level through the
+runtime path, for kernel unit tests). The script asserts that the runtime path equals the training key on all 1029 cells.
