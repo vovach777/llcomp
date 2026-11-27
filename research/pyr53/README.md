@@ -11,9 +11,12 @@ stage beat JPEG 2000 lossless on size, and how slow is a plain first version?
   (LL roughly −84…337, details up to ±400): int32 buffers, no clipping, no mod-256 folding.
 - Order: LL of the coarsest level first, then levels coarse → fine, subbands HL, LH, HH, raster.
 - LL: MED; context = |e| of left/up/up-right residuals + local gradient.
-- Details: no prediction; context activity = (2|left| + 2|up| + |up-left| + |up-right| + 2|parent| + 3) / 6
-  (parent = same subband one level coarser at (x/2, y/2)); 16 classes, ~1.6 per octave.
-- Tables: Y details 16, chroma details 16, Y LL 1, chroma LL 1 = 34, shared by all levels and orientations.
+- Details: no prediction; context activity = (2|left| + 2|up| + |up-left| + |up-right| + |parent| + 3) / 6
+  (parent = same subband one level coarser at (x/2, y/2)); 20 classes, 2 per octave.
+  Sweeps (5 images): 16 → 20 classes −0.2%, 32 classes −0.27% (small images lose); parent weight 2 → 1 −0.2%,
+  other weights ±0.1% (plateau); two axes (neighbours class × parent class, 32 tables) +1.5% worse than the
+  single blended scale.
+- Tables: Y details 20, chroma details 20, Y LL 1, chroma LL 1 = 42, shared by all levels and orientations.
   Measured: LL needs one table per set (16 → 1 changes nothing but the header, 2 is within 0.04%); details need all 16 (12: +0.1…0.7%,
   8: +1…1.6%, 4: +2.4…4.6%); one detail set shared by Y and chroma costs +0.05…1.0%.
   Symbol = min(zigzag, 15), 15 = escape, tail Rice with k per table (best k from the tail histogram).
@@ -27,11 +30,11 @@ Round trip is checked byte-exact for every image (ok=1).
 
 | image | size | pyr53 | J2K (OpenJPEG, RCT, 6 res.) | Δ | pyr53 enc / dec | OpenJPEG dec |
 |---|---|---|---|---|---|---|
-| alexander-shustov-73 R (boards) | 1024×1361 | 12.591 | 12.821 | −1.8% | 10.9 / 10.1 MP/s | 2.0 MP/s |
-| clem-onojeghuo-33741 L (water) | 1024×1365 | 9.938 | 10.100 | −1.6% | 14.2 / 13.7 | 2.5 |
-| veeterzy-82537 (strawberry) | 2048×1366 | 11.018 | 11.296 | −2.5% | 12.4 / 12.7 | 2.3 |
-| felix-russell-saw-140699 (tattoo man) | 1750×1166 | 9.403 | 9.624 | −2.3% | 16.1 / 14.1 | 2.8 |
-| tattoo crop | 193×195 | 13.822 | 13.697 | +0.9% (header 499 B = 0.7%) | | |
+| alexander-shustov-73 R (boards) | 1024×1361 | 12.530 | 12.821 | −2.3% | ~11 / 10 MP/s | 2.0 MP/s |
+| clem-onojeghuo-33741 L (water) | 1024×1365 | 9.884 | 10.100 | −2.1% | ~14 / 14 | 2.5 |
+| veeterzy-82537 (strawberry) | 2048×1366 | 10.974 | 11.296 | −2.9% | ~12 / 13 | 2.3 |
+| felix-russell-saw-140699 (tattoo man) | 1750×1166 | 9.368 | 9.624 | −2.7% | ~16 / 14 | 2.8 |
+| tattoo crop | 193×195 | 13.739 | 13.697 | +0.3% (header 585 B = 0.9%) | | |
 
 Pillow saves JPEG 2000 with `mct=0` by default (no colour transform); without `mct=1` J2K is 9–30% larger, which
 would make any comparison look far too good. `j2k_ref.py` sets it.

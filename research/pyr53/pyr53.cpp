@@ -66,11 +66,14 @@ static void inv2(int32_t*P,int W,int w,int h,std::vector<int32_t>&tmp){
 // ---------------------------------------------------------------- context
 // class of an activity value: ~1.5 classes per octave, 16 classes
 static uint8_t CLS[4096];
-static void init_cls(){ for(int a=0;a<4096;a++){ double c=std::floor(1.6*std::log2(1.0+a*0.75)); CLS[a]=(uint8_t)std::min(15.0,c);} }
+static double CPO=2.0, CSC=0.75; static int NCLS=20;   // classes per octave, activity scale, number of classes
+static void init_cls(){ for(int a=0;a<4096;a++){ double c=std::floor(CPO*std::log2(1.0+a*CSC)); CLS[a]=(uint8_t)std::min((double)NCLS-1,c);} }
 static inline int cls_of(int a){ return CLS[a<4095?a:4095]; }
 // number of tables actually used per set (classes 0..15 are merged evenly): detail sets, LL sets
-static int NGD=16, NGL=1;   // LL needs 1 table per set (2: within 0.04%); details need all 16 (12: +0.1..0.7%, 8: +1..1.6%)
-static inline int merge(int c,int n){ return c*n/16; }
+static int NGD=20, NGL=1;   // LL needs 1 table per set (2: within 0.04%); details need all 16 (12: +0.1..0.7%, 8: +1..1.6%)
+static int WL=2,WU=2,WD=1,WP=1,WS=6;
+static int CTX2D=0, CTX2D_L=8, CTX2D_P=4;
+static inline int merge(int c,int n){ return c*n/NCLS; }
 
 // ---------------------------------------------------------------- rANS (ryg rans_byte style), 12-bit
 static const int PB=12; static const uint32_t PT=1u<<PB, RL=1u<<23;
@@ -112,7 +115,7 @@ static void get_hist(BitR&r,Table&T){
 
 // ---------------------------------------------------------------- codec
 struct Sym{ uint8_t g,s; };
-static const int NG=16;   // tables per set
+static const int NG=32;   // table slots per set (NCLS used)
 // 4 sets: Y detail, Y LL, chroma detail, chroma LL
 struct Ctx{ int W,H,L; std::vector<int> lw,lh; };   // level sizes: region at level l (0 = full)
 static Ctx levels(int W,int H){ Ctx c; c.W=W;c.H=H; c.lw.push_back(W); c.lh.push_back(H);
@@ -148,8 +151,9 @@ template<class F> static void walk(Plane&P,const Ctx&c,int chroma,F&&f){
                 for(int x=0;x<bw;x++){
                     int lft= x? std::abs(row[x-1]):0, u= up? std::abs(up[x]):0, ul= (up&&x)? std::abs(up[x-1]):0, ur=(up&&x+1<bw)? std::abs(up[x+1]):0;
                     int par= prow? std::abs(prow[std::min(x>>1,pbw-1)]) : (u+lft);
-                    int act= (2*lft+2*u+ul+ur+2*par+3)/6;
-                    f(setD,merge(cls_of(act),NGD),&row[x],0);
+                    if(CTX2D){ int loc=(2*lft+2*u+ul+ur+3)/6; int cl=std::min(CTX2D_L-1,CLS[std::min(loc,4095)]*CTX2D_L/NCLS);
+                        int cp=std::min(CTX2D_P-1,CLS[std::min(par,4095)]*CTX2D_P/NCLS); f(setD,cl*CTX2D_P+cp,&row[x],0); }
+                    else { int act= (WL*lft+WU*u+WD*(ul+ur)+WP*par+WS/2)/WS; f(setD,merge(cls_of(act),NGD),&row[x],0); }
                 }
             }
         }
@@ -221,6 +225,9 @@ static std::vector<Plane> decode(const Stream&st,double&t_xf,double&t_ent){
 }
 
 int main(int argc,char**argv){
+    if(getenv("CPO")) CPO=atof(getenv("CPO")); if(getenv("CSC")) CSC=atof(getenv("CSC")); if(getenv("NCLS")) NCLS=atoi(getenv("NCLS")); NGD=NCLS;
+    if(getenv("CTX2D")){ CTX2D=1; CTX2D_L=atoi(getenv("CTX2D")); CTX2D_P=getenv("CTXP")?atoi(getenv("CTXP")):4; }
+    if(getenv("WTS")){ sscanf(getenv("WTS"),"%d,%d,%d,%d",&WL,&WU,&WD,&WP); WS=WL+WU+2*WD+WP; }
     init_cls(); if(getenv("NGD")) NGD=atoi(getenv("NGD")); if(getenv("NGL")) NGL=atoi(getenv("NGL"));
     double tot_raw=0,tot_out=0;
     for(int a=1;a<argc;a++){
