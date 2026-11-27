@@ -113,6 +113,17 @@ static void get_hist(BitR&r,Table&T){
     for(int i=0;i<16;i++) for(uint32_t j=T.c[i];j<T.c[i+1];j++) T.sym_of[j]=i;
 }
 
+
+// ---------------------------------------------------------------- FSE / tANS, L = 2^12 states (same normalised freqs)
+static int CODER=0;   // 0 rANS, 1 FSE
+struct Fse{ uint8_t sym[PT], nb[PT]; uint16_t base[PT]; uint16_t enc[PT]; };   // enc[c[s]+i] = state (minus L) of i-th slot of s
+static void fse_build(Fse&F,const Table&T){
+    uint32_t pos=0, step=(PT>>1)+(PT>>3)+3; uint16_t occ[16]={};
+    for(int s=0;s<16;s++) for(uint32_t i=0;i<T.f[s];i++){ F.sym[pos]=s; pos=(pos+step)&(PT-1); }
+    for(uint32_t u=0;u<PT;u++){ int s=F.sym[u]; uint32_t y=T.f[s]+occ[s]; F.enc[T.c[s]+occ[s]]=(uint16_t)u; occ[s]++;
+        int nb=PB-(31-__builtin_clz(y)); F.nb[u]=nb; F.base[u]=(uint16_t)((y<<nb)-PT); }
+}
+
 // ---------------------------------------------------------------- codec
 struct Sym{ uint8_t g,s; };
 static const int NG=32;   // table slots per set (NCLS used)
@@ -124,9 +135,12 @@ static Ctx levels(int W,int H){ Ctx c; c.W=W;c.H=H; c.lw.push_back(W); c.lh.push
 
 // visit order (identical in encoder and decoder): LL of level L, then for l=L..1 subbands HL, LH, HH (raster).
 // callback(set, x, y, ctxclass, value-ref)
-template<class F> static void walk(Plane&P,const Ctx&c,int chroma,F&&f){
+static int BASE=0;   // 1: no context, one table per subband plane (LL of each colour plane, every LH/HL/HH of every level)
+template<class F> static void walk(Plane&P,const Ctx&c,int k,F&&f){
+    int chroma=k>0;
     int W=c.W; int Lw=c.lw[c.L], Lh=c.lh[c.L];
     int setLL=chroma?3:1, setD=(chroma && !getenv("SHARED"))?2:0;
+    if(BASE){ setLL=setD=k; }
     // LL: MED, context from |e| of left/up/up-right neighbours (residuals kept in E)
     std::vector<int32_t> E((size_t)Lw*Lh,0);
     for(int y=0;y<Lh;y++) for(int x=0;x<Lw;x++){
@@ -135,7 +149,7 @@ template<class F> static void walk(Plane&P,const Ctx&c,int chroma,F&&f){
         int pr = cc>=std::max(a,b)? std::min(a,b) : cc<=std::min(a,b)? std::max(a,b) : a+b-cc;
         int ea= x? std::abs(E[(size_t)y*Lw+x-1]):0, eb= y? std::abs(E[(size_t)(y-1)*Lw+x]):0, ec= (y&&x+1<Lw)? std::abs(E[(size_t)(y-1)*Lw+x+1]):0;
         int act= ea+eb+(ec>>1) + (std::abs(a-cc)+std::abs(b-cc))/2;
-        int e=f(setLL,merge(cls_of(act),NGL),p,pr);
+        int e=f(setLL,BASE?0:merge(cls_of(act),NGL),p,pr);
         E[(size_t)y*Lw+x]=e;
     }
     for(int l=c.L;l>=1;l--){
@@ -151,6 +165,7 @@ template<class F> static void walk(Plane&P,const Ctx&c,int chroma,F&&f){
                 for(int x=0;x<bw;x++){
                     int lft= x? std::abs(row[x-1]):0, u= up? std::abs(up[x]):0, ul= (up&&x)? std::abs(up[x-1]):0, ur=(up&&x+1<bw)? std::abs(up[x+1]):0;
                     int par= prow? std::abs(prow[std::min(x>>1,pbw-1)]) : (u+lft);
+                    if(BASE){ f(setD,1+(c.L-l)*3+b,&row[x],0); continue; }
                     if(CTX2D){ int loc=(2*lft+2*u+ul+ur+3)/6; int cl=std::min(CTX2D_L-1,CLS[std::min(loc,4095)]*CTX2D_L/NCLS);
                         int cp=std::min(CTX2D_P-1,CLS[std::min(par,4095)]*CTX2D_P/NCLS); f(setD,cl*CTX2D_P+cp,&row[x],0); }
                     else { int act= (WL*lft+WU*u+WD*(ul+ur)+WP*par+WS/2)/WS; f(setD,merge(cls_of(act),NGD),&row[x],0); }
@@ -171,7 +186,7 @@ static Stream encode(std::vector<Plane>&pl,int W,int H,double&t_xf,double&t_ent)
     std::vector<Sym> syms; syms.reserve((size_t)W*H*3); std::vector<uint32_t> tails; tails.reserve(1<<16);
     uint64_t hist[4][NG][16]={}; std::vector<uint32_t> tailv[4][NG];
     for(int k=0;k<3;k++){
-        walk(pl[k],c,k>0,[&](int set,int g,int32_t*p,int pr)->int{
+        walk(pl[k],c,k,[&](int set,int g,int32_t*p,int pr)->int{
             int e=*p-pr; int z=zz(e); int s=z<15?z:15; syms.push_back({(uint8_t)(set*NG+g),(uint8_t)s}); hist[set][g][s]++;
             if(s==15){ tailv[set][g].push_back(z-15); tails.push_back(z-15); } return e; });
     }
@@ -189,12 +204,19 @@ static Stream encode(std::vector<Plane>&pl,int W,int H,double&t_xf,double&t_ent)
     BitW bw; size_t ti=0;
     for(auto&sy:syms) if(sy.s==15) rice_put(bw,tails[ti++],T[sy.g].k);
     bw.flush(); st.bits=std::move(bw.b);
-    // rANS backwards
+    if(CODER==0){   // rANS backwards
     std::vector<uint8_t> out(syms.size()*2+16); uint8_t*ptr=out.data()+out.size(); uint32_t x=RL;
     for(size_t i=syms.size();i-->0;){ const Table&t=T[syms[i].g]; uint32_t f=t.f[syms[i].s], cs=t.c[syms[i].s];
         uint32_t xmax=((RL>>PB)<<8)*f; while(x>=xmax){ *--ptr=x&255; x>>=8; } x=((x/f)<<PB)+(x%f)+cs; }
     ptr-=4; memcpy(ptr,&x,4);
     st.rans.assign(ptr,out.data()+out.size());
+    } else {        // FSE: symbols backwards, bit chunks reversed into a forward stream
+    static Fse F[4*NG]; for(int i=0;i<4*NG;i++) if(T[i].c[16]) fse_build(F[i],T[i]);
+    std::vector<uint32_t> em; em.reserve(syms.size()); uint32_t x=PT;   // state in [L,2L)
+    for(size_t i=syms.size();i-->0;){ const Table&t=T[syms[i].g]; int sy=syms[i].s; uint32_t ns=t.f[sy];
+        int nb=0; while((x>>nb)>=2*ns) nb++; em.push_back(((x&((1u<<nb)-1))<<4)|nb); x=PT+F[syms[i].g].enc[t.c[sy]+(x>>nb)-ns]; }
+    BitW fw; fw.put(x-PT,PB); for(size_t i=em.size();i-->0;) fw.put(em[i]>>4,em[i]&15); fw.flush(); st.rans=std::move(fw.b);
+    }
     t_ent=now()-t0;
     return st;
 }
@@ -208,14 +230,25 @@ static std::vector<Plane> decode(const Stream&st,double&t_xf,double&t_ent){
         if(present){ get_hist(hr,T[s]); T[s].k=hr.get(4); }
         else build(T[s],h,0); }
     BitR br{st.bits.data(),st.bits.size()};
-    const uint8_t*p=st.rans.data(); uint32_t x; memcpy(&x,p,4); p+=4;
     std::vector<Plane> pl(3,Plane((size_t)W*H,0));
+    if(CODER==0){
+    const uint8_t*p=st.rans.data(); uint32_t x; memcpy(&x,p,4); p+=4;
     for(int k=0;k<3;k++){
-        walk(pl[k],c,k>0,[&](int set,int g,int32_t*v,int pr)->int{
+        walk(pl[k],c,k,[&](int set,int g,int32_t*v,int pr)->int{
             const Table&t=T[set*NG+g]; uint32_t m=x&(PT-1); int s=t.sym_of[m];
             x=t.f[s]*(x>>PB)+m-t.c[s]; while(x<RL){ x=(x<<8)|*p++; }
             int z= s<15? s : 15+(int)rice_get(br,t.k);
             int e=unzz(z); *v=pr+e; return e; });
+    }
+    } else {
+    static Fse F[4*NG]; for(int i=0;i<4*NG;i++) if(T[i].c[16]) fse_build(F[i],T[i]);
+    BitR fr{st.rans.data(),st.rans.size()}; uint32_t u=fr.get(PB);   // state minus L
+    for(int k=0;k<3;k++){
+        walk(pl[k],c,k,[&](int set,int g,int32_t*v,int pr)->int{
+            const Fse&f=F[set*NG+g]; int s=f.sym[u]; int nb=f.nb[u]; u=f.base[u]+(nb?fr.get(nb):0);
+            int z= s<15? s : 15+(int)rice_get(br,T[set*NG+g].k);
+            int e=unzz(z); *v=pr+e; return e; });
+    }
     }
     t_ent=now()-t0; t0=now();
     std::vector<int32_t> tmp;
@@ -228,6 +261,7 @@ int main(int argc,char**argv){
     if(getenv("CPO")) CPO=atof(getenv("CPO")); if(getenv("CSC")) CSC=atof(getenv("CSC")); if(getenv("NCLS")) NCLS=atoi(getenv("NCLS")); NGD=NCLS;
     if(getenv("CTX2D")){ CTX2D=1; CTX2D_L=atoi(getenv("CTX2D")); CTX2D_P=getenv("CTXP")?atoi(getenv("CTXP")):4; }
     if(getenv("WTS")){ sscanf(getenv("WTS"),"%d,%d,%d,%d",&WL,&WU,&WD,&WP); WS=WL+WU+2*WD+WP; }
+    if(getenv("BASE")) BASE=1; if(getenv("FSE")) CODER=1;
     init_cls(); if(getenv("NGD")) NGD=atoi(getenv("NGD")); if(getenv("NGL")) NGL=atoi(getenv("NGL"));
     double tot_raw=0,tot_out=0;
     for(int a=1;a<argc;a++){

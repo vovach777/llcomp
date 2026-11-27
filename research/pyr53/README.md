@@ -41,6 +41,26 @@ would make any comparison look far too good. `j2k_ref.py` sets it.
 
 Time split: context + entropy ≈ 85–90%, transform ≈ 10% (scalar code, nothing vectorised by hand yet).
 
+## Base line: one FSE table per subband plane (`BASE=1 FSE=1`)
+
+No context at all: one table per subband of every level (LL, then HL/LH/HH × levels) and per colour plane;
+`FSE=1` switches the entropy stage from rANS to a plain tANS (FSE construction, L = 4096 states, same 12-bit
+frequencies). bpp, 1 thread, timings noisy (2 shared vCPU):
+
+| image | context + rANS | context + FSE | base + rANS | base + FSE | J2K |
+|---|---|---|---|---|---|
+| boards | 12.530 (dec 9.0 MP/s) | 12.530 (8.7) | 13.474 (22.8) | 13.474 (17.1) | 12.821 |
+| water | 9.884 (10.2) | 9.884 (9.0) | 10.434 (27.9) | 10.434 (20.7) | 10.100 |
+| strawberry | 10.974 (10.4) | 10.975 (10.8) | 11.797 (15.7) | 11.798 (17.9) | 11.296 |
+| tattoo man | 9.368 (11.2) | 9.368 (13.0) | 9.568 (24.7) | 9.568 (21.7) | 9.624 |
+| tattoo crop | 13.739 | 13.738 | 13.861 | 13.861 | 13.697 |
+
+- The base loses to J2K by 3–5% on photos (wins only on the dark tattoo man): EBCOT's neighbour contexts are worth
+  more than per-subband tables. The context version is 4.5–7% smaller than the base.
+- FSE and rANS give the same size (±0.002 bpp). This FSE is naive (bit reader per symbol, one state, encoder
+  collects bit chunks and reverses them) and is not faster than the one-state rANS yet.
+- Without the context computation the decoder is ~2× faster: context = about half of the decode time now.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.
