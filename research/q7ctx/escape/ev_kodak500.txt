@@ -1,0 +1,26 @@
+E=15 Rice(k per group) tail             9.6586 bpp   +0.34%
+E=15 Rice(k per plane) tail             9.7039 bpp   +0.81%
+E=15 class model + mantissa             9.6562 bpp   +0.31%
+E=15 raw tail (Y 8b, UV 9b)            10.2372 bpp   +6.35%
+E=31 Rice(k per group) tail             9.6418 bpp   +0.16%
+E=31 Rice(k per plane) tail             9.6499 bpp   +0.25%
+E=31 class model + mantissa             9.6403 bpp   +0.15%
+E=31 raw tail (Y 8b, UV 9b)             9.8243 bpp   +2.06%
+E=63 Rice(k per group) tail             9.6324 bpp   +0.07%
+E=63 Rice(k per plane) tail             9.6330 bpp   +0.07%
+E=63 class model + mantissa             9.6323 bpp   +0.07%
+E=63 raw tail (Y 8b, UV 9b)             9.6751 bpp   +0.51%
+ideal full alphabet                     9.6260 bpp   +0.00%
+escapes E=15: 8.13% of symbols
+escapes E=31: 3.33% of symbols
+escapes E=63: 1.00% of symbols
+
+E=15 raw tail (Y 8b, UV 9b)            + header   384 B/plane: 10.2741 bpp   +6.73%
+E=15 Rice(k per group) tail            + header   388 B/plane:  9.6959 bpp   +0.73%
+E=15 class model + mantissa            + header   544 B/plane:  9.7084 bpp   +0.86%
+E=31 raw tail (Y 8b, UV 9b)            + header   640 B/plane:  9.8857 bpp   +2.70%
+E=31 Rice(k per group) tail            + header   644 B/plane:  9.7037 bpp   +0.81%
+E=31 class model + mantissa            + header   800 B/plane:  9.7171 bpp   +0.95%
+E=63 raw tail (Y 8b, UV 9b)            + header  1152 B/plane:  9.7857 bpp   +1.66%
+E=63 Rice(k per group) tail            + header  1156 B/plane:  9.7434 bpp   +1.22%
+E=63 class model + mantissa            + header  1312 B/plane:  9.7582 bpp   +1.37%
