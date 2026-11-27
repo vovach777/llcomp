@@ -114,16 +114,6 @@ static void get_hist(BitR&r,Table&T){
 }
 
 
-// ---------------------------------------------------------------- FSE / tANS, L = 2^12 states (same normalised freqs)
-static int CODER=0;   // 0 rANS, 1 FSE
-struct Fse{ uint8_t sym[PT], nb[PT]; uint16_t base[PT]; uint16_t enc[PT]; };   // enc[c[s]+i] = state (minus L) of i-th slot of s
-static void fse_build(Fse&F,const Table&T){
-    uint32_t pos=0, step=(PT>>1)+(PT>>3)+3; uint16_t occ[16]={};
-    for(int s=0;s<16;s++) for(uint32_t i=0;i<T.f[s];i++){ F.sym[pos]=s; pos=(pos+step)&(PT-1); }
-    for(uint32_t u=0;u<PT;u++){ int s=F.sym[u]; uint32_t y=T.f[s]+occ[s]; F.enc[T.c[s]+occ[s]]=(uint16_t)u; occ[s]++;
-        int nb=PB-(31-__builtin_clz(y)); F.nb[u]=nb; F.base[u]=(uint16_t)((y<<nb)-PT); }
-}
-
 // ---------------------------------------------------------------- codec
 struct Sym{ uint8_t g,s; };
 static const int NG=32;   // table slots per set (NCLS used)
@@ -204,19 +194,12 @@ static Stream encode(std::vector<Plane>&pl,int W,int H,double&t_xf,double&t_ent)
     BitW bw; size_t ti=0;
     for(auto&sy:syms) if(sy.s==15) rice_put(bw,tails[ti++],T[sy.g].k);
     bw.flush(); st.bits=std::move(bw.b);
-    if(CODER==0){   // rANS backwards
+    // rANS backwards
     std::vector<uint8_t> out(syms.size()*2+16); uint8_t*ptr=out.data()+out.size(); uint32_t x=RL;
     for(size_t i=syms.size();i-->0;){ const Table&t=T[syms[i].g]; uint32_t f=t.f[syms[i].s], cs=t.c[syms[i].s];
         uint32_t xmax=((RL>>PB)<<8)*f; while(x>=xmax){ *--ptr=x&255; x>>=8; } x=((x/f)<<PB)+(x%f)+cs; }
     ptr-=4; memcpy(ptr,&x,4);
     st.rans.assign(ptr,out.data()+out.size());
-    } else {        // FSE: symbols backwards, bit chunks reversed into a forward stream
-    static Fse F[4*NG]; for(int i=0;i<4*NG;i++) if(T[i].c[16]) fse_build(F[i],T[i]);
-    std::vector<uint32_t> em; em.reserve(syms.size()); uint32_t x=PT;   // state in [L,2L)
-    for(size_t i=syms.size();i-->0;){ const Table&t=T[syms[i].g]; int sy=syms[i].s; uint32_t ns=t.f[sy];
-        int nb=0; while((x>>nb)>=2*ns) nb++; em.push_back(((x&((1u<<nb)-1))<<4)|nb); x=PT+F[syms[i].g].enc[t.c[sy]+(x>>nb)-ns]; }
-    BitW fw; fw.put(x-PT,PB); for(size_t i=em.size();i-->0;) fw.put(em[i]>>4,em[i]&15); fw.flush(); st.rans=std::move(fw.b);
-    }
     t_ent=now()-t0;
     return st;
 }
@@ -231,7 +214,6 @@ static std::vector<Plane> decode(const Stream&st,double&t_xf,double&t_ent){
         else build(T[s],h,0); }
     BitR br{st.bits.data(),st.bits.size()};
     std::vector<Plane> pl(3,Plane((size_t)W*H,0));
-    if(CODER==0){
     const uint8_t*p=st.rans.data(); uint32_t x; memcpy(&x,p,4); p+=4;
     for(int k=0;k<3;k++){
         walk(pl[k],c,k,[&](int set,int g,int32_t*v,int pr)->int{
@@ -240,16 +222,6 @@ static std::vector<Plane> decode(const Stream&st,double&t_xf,double&t_ent){
             int z= s<15? s : 15+(int)rice_get(br,t.k);
             int e=unzz(z); *v=pr+e; return e; });
     }
-    } else {
-    static Fse F[4*NG]; for(int i=0;i<4*NG;i++) if(T[i].c[16]) fse_build(F[i],T[i]);
-    BitR fr{st.rans.data(),st.rans.size()}; uint32_t u=fr.get(PB);   // state minus L
-    for(int k=0;k<3;k++){
-        walk(pl[k],c,k,[&](int set,int g,int32_t*v,int pr)->int{
-            const Fse&f=F[set*NG+g]; int s=f.sym[u]; int nb=f.nb[u]; u=f.base[u]+(nb?fr.get(nb):0);
-            int z= s<15? s : 15+(int)rice_get(br,T[set*NG+g].k);
-            int e=unzz(z); *v=pr+e; return e; });
-    }
-    }
     t_ent=now()-t0; t0=now();
     std::vector<int32_t> tmp;
     for(auto&P:pl) for(int l=c.L-1;l>=0;l--) inv2(P.data(),W,c.lw[l],c.lh[l],tmp);
@@ -257,11 +229,12 @@ static std::vector<Plane> decode(const Stream&st,double&t_xf,double&t_ent){
     return pl;
 }
 
+#ifndef PYR53_NO_MAIN
 int main(int argc,char**argv){
     if(getenv("CPO")) CPO=atof(getenv("CPO")); if(getenv("CSC")) CSC=atof(getenv("CSC")); if(getenv("NCLS")) NCLS=atoi(getenv("NCLS")); NGD=NCLS;
     if(getenv("CTX2D")){ CTX2D=1; CTX2D_L=atoi(getenv("CTX2D")); CTX2D_P=getenv("CTXP")?atoi(getenv("CTXP")):4; }
     if(getenv("WTS")){ sscanf(getenv("WTS"),"%d,%d,%d,%d",&WL,&WU,&WD,&WP); WS=WL+WU+2*WD+WP; }
-    if(getenv("BASE")) BASE=1; if(getenv("FSE")) CODER=1;
+    if(getenv("BASE")) BASE=1;
     init_cls(); if(getenv("NGD")) NGD=atoi(getenv("NGD")); if(getenv("NGL")) NGL=atoi(getenv("NGL"));
     double tot_raw=0,tot_out=0;
     for(int a=1;a<argc;a++){
@@ -281,3 +254,4 @@ int main(int argc,char**argv){
     }
     if(argc>2) printf("TOTAL %.0f -> %.0f bytes, %.3f bpp\n",tot_raw,tot_out,8*tot_out/(tot_raw/3));
 }
+#endif

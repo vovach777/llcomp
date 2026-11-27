@@ -41,25 +41,25 @@ would make any comparison look far too good. `j2k_ref.py` sets it.
 
 Time split: context + entropy ≈ 85–90%, transform ≈ 10% (scalar code, nothing vectorised by hand yet).
 
-## Base line: one FSE table per subband plane (`BASE=1 FSE=1`)
+## Base line on the real FSE (`pyr53_fse4.cpp`, `build_fse4.sh`)
 
-No context at all: one table per subband of every level (LL, then HL/LH/HH × levels) and per colour plane;
-`FSE=1` switches the entropy stage from rANS to a plain tANS (FSE construction, L = 4096 states, same 12-bit
-frequencies). bpp, 1 thread, timings noisy (2 shared vCPU):
+No context: one stream per subband plane (LL residuals after MED, then HL / LH / HH of every level, per colour
+plane), each coded by FSE4 from plt2/hlc (FSE from plt2/third_party/fse, 4 interleaved states, adaptive
+tableLog ≤ 12, full zigzag alphabet < 1024, no escape). bpp, 1 thread, 2 shared vCPU (timings ±30%):
 
-| image | context + rANS | context + FSE | base + rANS | base + FSE | J2K |
-|---|---|---|---|---|---|
-| boards | 12.530 (dec 9.0 MP/s) | 12.530 (8.7) | 13.474 (22.8) | 13.474 (17.1) | 12.821 |
-| water | 9.884 (10.2) | 9.884 (9.0) | 10.434 (27.9) | 10.434 (20.7) | 10.100 |
-| strawberry | 10.974 (10.4) | 10.975 (10.8) | 11.797 (15.7) | 11.798 (17.9) | 11.296 |
-| tattoo man | 9.368 (11.2) | 9.368 (13.0) | 9.568 (24.7) | 9.568 (21.7) | 9.624 |
-| tattoo crop | 13.739 | 13.738 | 13.861 | 13.861 | 13.697 |
+| image | context + rANS (pyr53) | base, FSE4 | enc / dec base | J2K |
+|---|---|---|---|---|
+| boards | 12.530 (dec ~9 MP/s) | 13.507 | 37 / 30 MP/s | 12.821 |
+| water | 9.884 (~10) | 10.462 | 59 / 52 | 10.100 |
+| strawberry | 10.974 (~10) | 11.823 | 62 / 41 | 11.296 |
+| tattoo man | 9.368 (~11) | 9.595 | 78 / 50 | 9.624 |
+| tattoo crop | 13.739 | 14.079 | | 13.697 |
 
-- The base loses to J2K by 3–5% on photos (wins only on the dark tattoo man): EBCOT's neighbour contexts are worth
-  more than per-subband tables. The context version is 4.5–7% smaller than the base.
-- FSE and rANS give the same size (±0.002 bpp). This FSE is naive (bit reader per symbol, one state, encoder
-  collects bit chunks and reverses them) and is not faster than the one-state rANS yet.
-- Without the context computation the decoder is ~2× faster: context = about half of the decode time now.
+- The base loses to J2K by 3.5–4.7% on photos: per-subband tables are weaker than EBCOT's neighbour contexts;
+  the context version is 5–8% smaller than the base.
+- The base decodes at 30–52 MP/s, 3–5× the context version: the context computation and one-state rANS with a
+  table switch per symbol are what costs now; the inverse transform is ~30% of the base decode.
+- A hand-written tANS that was here first is removed: FSE comes from plt2 (third_party/fse + FSE4).
 
 ## Next
 
