@@ -144,6 +144,18 @@ Tile size, MODE=1, total: 576 → 9.179 bpp, 288 → 9.088, 144 → 9.120, 96 �
 no wavelet at all (levels() stops at once): MED + FSE4 per 64×64 tile beats every pyramid base here
 (vita-vilcina 8.078 vs 8.694 bpp with the pyramid). Round trip byte-exact everywhere.
 
+256×256 tiles (MODE=1, env MINS = stop when the short side is ≤ MINS), CLIC valid total, J2K = 8.795 bpp:
+
+| levels in a 256 tile | bpp | vs J2K | vita-vilcina |
+|---|---|---|---|
+| 1 (LL 128) | 9.072 | +3.15% | |
+| 2 (LL 64) | 9.073 | +3.16% | 8.617 |
+| 3 (LL 32) | 9.098 | +3.44% | 8.689 |
+| 4 (LL 16) | 9.129 | +3.79% | 8.731 |
+| 0 (MED only) | 9.010 | +2.44% | 8.088 |
+
+Without contexts every extra level costs; one table per subband plane cannot use what the pyramid gives.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.
