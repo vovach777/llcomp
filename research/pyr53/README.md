@@ -172,6 +172,22 @@ MODE=3: whole-image pyramid (all levels), every detail subband cut into TS×TS t
 stream per (band tile, plane), CLIC valid total vs J2K: TS 512 +5.90%, 256 +4.21%, 128 +3.09%, 96 +2.96%,
 64 +2.73% (9.035 bpp; best pyramid base so far, still behind MED + FSE4 on 256 tiles, +2.44%).
 
+Speed, tiles vs whole image (6 large images, 1 thread, best of 7, same run; sandbox, absolute numbers drift ±15% between runs):
+
+| | enc MP/s | dec MP/s | dec ms: FSE4 / rest of entropy stage / transform |
+|---|---|---|---|
+| whole image | 110–113 | 143–147 | 65 / 12 / 30 |
+| independent 256 tiles, LL 64 | 90–97 | 110–115 | 90 / 24 / 22 |
+| independent 288 tiles | 88 | 115 | 96 / 16 / 23 |
+| MODE=3, 64×64 in every subband | 90 | 108 | 91 / 17 / 36 |
+
+What made the first tile wrapper slow, measured: (1) the LL path was a scalar MED with branches for the borders,
+written for a 64×43 LL of the whole image; with 256 tiles LL is 1/16 of all samples. Branchless
+median(a, b, a+b−c) with separate first row / column: rest of the entropy stage 40 → 24 ms, same bytes.
+(2) FSE4 setup per stream (NCount + decode table): 21 streams per tile, ~5 µs each, +25 ms. Allocating and copying
+per tile (now one set of buffers per image, RCT / inverse RCT straight from / into the image, streams read in
+place) made no measurable difference. MED-only tiles decode at 57 MP/s: the serial MED chain is ~4.6 ns per sample.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.

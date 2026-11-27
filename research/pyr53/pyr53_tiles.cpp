@@ -1,7 +1,7 @@
 // pyr53_tiles.cpp - the FSE4 base line of pyr53_fse4x.cpp on 288x288 tiles (TS env, default 288).
 // MODE=1 (default): independent tiles. Each tile is its own image: RCT + 5/3 pyramid (levels until the short side
 //   is <= 64, so 3 levels for a full 288 tile) + one FSE4 stream per subband plane of the tile (pyr53_fse4x).
-//   Edge tiles are smaller. File: var W, var H, var TS, then per tile: var size + payload.
+//   Edge tiles are smaller. File: var W, var H, var TS, then per tile: u32 size + payload.
 // MODE=2: one whole-image transform (as pyr53_fse4x); only the entropy is tiled: a tile of TS x TS pixels owns the
 //   region (TS >> (l+1))^2 of every subband of level l, and every (tile, subband, plane) region gets its own FSE4
 //   stream. Levels whose region side is below MINR (default 32), and LL, stay one stream per band.
@@ -15,25 +15,36 @@
 static int envi(const char* n, int d) { const char* v = getenv(n); return v ? atoi(v) : d; }
 static int g_ts = envi("TS", 288), g_mode = envi("MODE", 1), g_minr = envi("MINR", 32);
 
-// ---- MODE 1: independent tiles
+// ---- MODE 1: independent tiles. Buffers are allocated once per image (TS x TS planes, symbol and scratch
+// buffers) and reused by every tile; RCT reads tile rows straight from the image, the inverse RCT writes straight
+// into it, streams are read in place. Per tile: u32 payload size + payload.
+struct TileBuf { std::vector<int16_t> p[3]; std::vector<uint16_t> s; std::vector<uint8_t> t; xf16::Work wk;
+    TileBuf(int tw, int th) { for (auto& v : p) v.resize((size_t)tw * th); s.resize((size_t)tw * th); }
+    int16_t* const* pp() { pv[0] = p[0].data(); pv[1] = p[1].data(); pv[2] = p[2].data(); return pv; } int16_t* pv[3]; };
 static std::vector<uint8_t> enc_t1(const uint8_t* rgb, int W, int H, double& txf, double& tent) {
-    Out o; o.var(W); o.var(H); o.var(g_ts); txf = tent = 0; std::vector<uint8_t> tile;
+    Out o; o.var(W); o.var(H); o.var(g_ts); txf = tent = 0; TileBuf tb(std::min(g_ts, W), std::min(g_ts, H)); int16_t* const* P = tb.pp();
+    o.b.reserve((size_t)W * H * 3 / 2);
     for (int y0 = 0; y0 < H; y0 += g_ts) for (int x0 = 0; x0 < W; x0 += g_ts) {
-        int w = std::min(g_ts, W - x0), h = std::min(g_ts, H - y0); tile.resize((size_t)w * h * 3);
-        for (int y = 0; y < h; y++) memcpy(&tile[(size_t)y * w * 3], rgb + ((size_t)(y0 + y) * W + x0) * 3, (size_t)w * 3);
-        double a, b; auto t = enc_ip(tile.data(), w, h, a, b); txf += a; tent += b;
-        o.var(t.size() - 8); o.raw(t.data() + 8, t.size() - 8); }   // W, H of the tile are implied
+        int w = std::min(g_ts, W - x0), h = std::min(g_ts, H - y0); Ctx c = levels(w, h);
+        double t0 = now();
+        for (int y = 0; y < h; y++) xf16::rct(rgb + ((size_t)(y0 + y) * W + x0) * 3, w, P[0] + (size_t)y * w, P[1] + (size_t)y * w, P[2] + (size_t)y * w);
+        for (int k = 0; k < 3; k++) for (int l = 0; l < c.L; l++) xf16::fwd2_ip(P[k], (size_t)w << l, c.lw[l], c.lh[l], tb.wk);
+        double t1 = now(); size_t at = o.b.size(); o.b.resize(at + 4);
+        enc_planes(P, w, h, o, tb.s, tb.t); uint32_t n = uint32_t(o.b.size() - at - 4); memcpy(&o.b[at], &n, 4);
+        txf += t1 - t0; tent += now() - t1; }
     return o.b;
 }
 static std::vector<uint8_t> dec_t1(const std::vector<uint8_t>& buf, double& txf, double& tent) {
     In in{buf.data(), buf.data() + buf.size()}; int W = int(in.var()), H = int(in.var()), ts = int(in.var());
-    std::vector<uint8_t> rgb((size_t)W * H * 3), t; txf = tent = 0; double tf = 0;
+    std::vector<uint8_t> rgb((size_t)W * H * 3); txf = tent = 0; g_tf = 0; TileBuf tb(std::min(ts, W), std::min(ts, H)); int16_t* const* P = tb.pp();
     for (int y0 = 0; y0 < H; y0 += ts) for (int x0 = 0; x0 < W; x0 += ts) {
-        int w = std::min(ts, W - x0), h = std::min(ts, H - y0); size_t n = in.var(); const uint8_t* p = in.take(n);
-        t.resize(8 + n); memcpy(&t[0], &w, 4); memcpy(&t[4], &h, 4); memcpy(&t[8], p, n);
-        double a, b; auto d = dec_ip(t, a, b); txf += a; tent += b; tf += g_tf;
-        for (int y = 0; y < h; y++) memcpy(rgb.data() + ((size_t)(y0 + y) * W + x0) * 3, &d[(size_t)y * w * 3], (size_t)w * 3); }
-    g_tf = tf; return rgb;
+        int w = std::min(ts, W - x0), h = std::min(ts, H - y0); Ctx c = levels(w, h);
+        uint32_t n; memcpy(&n, in.take(4), 4); In ti{in.take(n), nullptr}; ti.e = ti.p + n;
+        double t0 = now(); dec_planes(ti, P, w, h, tb.s); double t1 = now();
+        for (int k = 0; k < 3; k++) for (int l = c.L - 1; l >= 0; l--) xf16::inv2_ip(P[k], (size_t)w << l, c.lw[l], c.lh[l], tb.wk);
+        for (int y = 0; y < h; y++) xf16::irct(P[0] + (size_t)y * w, P[1] + (size_t)y * w, P[2] + (size_t)y * w, w, rgb.data() + ((size_t)(y0 + y) * W + x0) * 3);
+        tent += t1 - t0; txf += now() - t1; }
+    return rgb;
 }
 
 // ---- MODE 2: whole-image transform, tiled entropy regions

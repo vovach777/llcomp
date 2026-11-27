@@ -95,35 +95,50 @@ static inline int16_t* brow(int16_t* P, int W, const BandIP& b, int y) { return 
 // MERGEN: the three detail bands of a level share one stream when a band has fewer than MERGEN coefficients (0 = off)
 static int g_merge = getenv("MERGEN") ? atoi(getenv("MERGEN")) : 0;
 static inline bool merged(const std::vector<BandIP>& bs, size_t bi) { if (!bi || !g_merge) return false; const BandIP& f = bs[bi - (bi - 1) % 3]; return (size_t)f.w * f.h < (size_t)g_merge; }
+// branchless MED = median(a, b, a + b - c) (same predictor as med3): min / max only, vectorises in the encoder
+static inline int medf(int a, int b, int c) { return std::max(std::min(a, b), std::min(std::max(a, b), a + b - c)); }
 static inline uint16_t zz16(int16_t v) { return uint16_t((v << 1) ^ (v >> 15)); }
 static inline int16_t unzz16(uint16_t z) { return int16_t((z >> 1) ^ -(z & 1)); }
 
+// ---- coding of three transformed planes (row stride = W) into / out of a byte stream; no allocation inside
+static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<uint16_t>& s, std::vector<uint8_t>& t) {
+    Ctx c = levels(W, H); auto bs = bands_ip(c); if (s.size() < (size_t)W * H) s.resize((size_t)W * H);
+    for (size_t pi = 0; pi < 3; pi++) { int16_t* P = p[pi]; size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; const bool mg = merged(bs, bi);
+        if (!mg || (bi - 1) % 3 == 0) k = 0;
+        g_sp = int(pi); g_sl = bi == 0 ? c.L : b.l + 1; g_sb = bi == 0 ? 0 : int((bi - 1) % 3) + 1;
+        if (bi == 0) { for (int y = 0; y < b.h; y++) { const int16_t* r = brow(P, W, b, y); uint16_t* d = s.data() + k; k += b.w;
+                if (!y) { d[0] = zz16(r[0]); for (int x = 1; x < b.w; x++) d[x] = zz16(int16_t(r[x] - r[x - 1])); continue; }
+                const int16_t* u = brow(P, W, b, y - 1); d[0] = zz16(int16_t(r[0] - u[0]));
+                for (int x = 1; x < b.w; x++) d[x] = zz16(int16_t(r[x] - medf(r[x - 1], u[x], u[x - 1]))); } }
+        else for (int y = 0; y < b.h; y++) { const int16_t* r = brow(P, W, b, y); uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) d[x] = zz16(r[x]); k += b.w; }
+        if (!mg || (bi - 1) % 3 == 2) put_stream(o, s.data(), k, t); } }
+}
+static double g_tf = 0;
+static void dec_planes(In& in, int16_t* const p[3], int W, int H, std::vector<uint16_t>& s) {
+    Ctx c = levels(W, H); auto bs = bands_ip(c); if (s.size() < (size_t)W * H) s.resize((size_t)W * H);
+    for (int pi = 0; pi < 3; pi++) { int16_t* P = p[pi]; size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; size_t n = (size_t)b.w * b.h; const bool mg = merged(bs, bi);
+        if (!mg || (bi - 1) % 3 == 0) { if (mg) n += (size_t)bs[bi + 1].w * bs[bi + 1].h + (size_t)bs[bi + 2].w * bs[bi + 2].h;
+            double tf = now(); get_stream(in, s.data(), n); g_tf += now() - tf; k = 0; }
+        if (bi == 0) { for (int y = 0; y < b.h; y++) { int16_t* r = brow(P, W, b, y); const uint16_t* d = s.data() + k; k += b.w;
+                if (!y) { int v = unzz16(d[0]); r[0] = int16_t(v); for (int x = 1; x < b.w; x++) r[x] = int16_t(v += unzz16(d[x])); continue; }
+                const int16_t* u = brow(P, W, b, y - 1); int a = r[0] = int16_t(u[0] + unzz16(d[0]));
+                for (int x = 1; x < b.w; x++) r[x] = int16_t(a = medf(a, u[x], u[x - 1]) + unzz16(d[x])); } }
+        else for (int y = 0; y < b.h; y++) { int16_t* r = brow(P, W, b, y); const uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) r[x] = unzz16(d[x]); k += b.w; } } }
+}
 static std::vector<uint8_t> enc_ip(const uint8_t* rgb, int W, int H, double& txf, double& tent) {
     Ctx c = levels(W, H); size_t N = (size_t)W * H; std::vector<std::vector<int16_t>> p(3, std::vector<int16_t>(N)); xf16::Work wk;
     double t0 = now(); xf16::rct(rgb, N, p[0].data(), p[1].data(), p[2].data());
     for (auto& P : p) for (int l = 0; l < c.L; l++) xf16::fwd2_ip(P.data(), (size_t)W << l, c.lw[l], c.lh[l], wk);
     txf = now() - t0; t0 = now();
-    Out o; o.raw(&W, 4); o.raw(&H, 4); std::vector<uint16_t> s(N); std::vector<uint8_t> t; auto bs = bands_ip(c);
-    for (size_t pi = 0; pi < 3; pi++) { auto& P = p[pi]; size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; const bool mg = merged(bs, bi);
-        if (!mg || (bi - 1) % 3 == 0) k = 0;
-        g_sp = int(pi); g_sl = bi == 0 ? c.L : b.l + 1; g_sb = bi == 0 ? 0 : int((bi - 1) % 3) + 1;
-        if (bi == 0) { for (int y = 0; y < b.h; y++) { const int16_t* r = brow(P.data(), W, b, y); const int16_t* u = y ? brow(P.data(), W, b, y - 1) : nullptr;
-                for (int x = 0; x < b.w; x++) { int a = x ? r[x - 1] : (u ? u[x] : 0), bb = u ? u[x] : a, cc = (x && u) ? u[x - 1] : bb; s[k++] = (uint16_t)zz(r[x] - med3(a, bb, cc)); } } }
-        else for (int y = 0; y < b.h; y++) { const int16_t* r = brow(P.data(), W, b, y); uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) d[x] = zz16(r[x]); k += b.w; }
-        if (!mg || (bi - 1) % 3 == 2) put_stream(o, s.data(), k, t); } }
+    Out o; o.raw(&W, 4); o.raw(&H, 4); std::vector<uint16_t> s(N); std::vector<uint8_t> t; int16_t* const pp[3] = {p[0].data(), p[1].data(), p[2].data()};
+    enc_planes(pp, W, H, o, s, t);
     tent = now() - t0; return o.b;
 }
-static double g_tf = 0;
 static std::vector<uint8_t> dec_ip(const std::vector<uint8_t>& buf, double& txf, double& tent) {
     In in{buf.data(), buf.data() + buf.size()}; int W, H; memcpy(&W, in.take(4), 4); memcpy(&H, in.take(4), 4);
     Ctx c = levels(W, H); size_t N = (size_t)W * H; std::vector<std::vector<int16_t>> p(3, std::vector<int16_t>(N)); xf16::Work wk;
-    double t0 = now(); std::vector<uint16_t> s(N); auto bs = bands_ip(c); g_tf = 0;
-    for (auto& P : p) { size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; size_t n = (size_t)b.w * b.h; const bool mg = merged(bs, bi);
-        if (!mg || (bi - 1) % 3 == 0) { if (mg) n += (size_t)bs[bi + 1].w * bs[bi + 1].h + (size_t)bs[bi + 2].w * bs[bi + 2].h;
-            double tf = now(); get_stream(in, s.data(), n); g_tf += now() - tf; k = 0; }
-        if (bi == 0) { for (int y = 0; y < b.h; y++) { int16_t* r = brow(P.data(), W, b, y); const int16_t* u = y ? brow(P.data(), W, b, y - 1) : nullptr;
-                for (int x = 0; x < b.w; x++) { int a = x ? r[x - 1] : (u ? u[x] : 0), bb = u ? u[x] : a, cc = (x && u) ? u[x - 1] : bb; r[x] = int16_t(unzz(s[k++]) + med3(a, bb, cc)); } } }
-        else for (int y = 0; y < b.h; y++) { int16_t* r = brow(P.data(), W, b, y); const uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) r[x] = unzz16(d[x]); k += b.w; } } }
+    double t0 = now(); std::vector<uint16_t> s(N); g_tf = 0; int16_t* const pp[3] = {p[0].data(), p[1].data(), p[2].data()};
+    dec_planes(in, pp, W, H, s);
     tent = now() - t0; t0 = now();
     for (auto& P : p) for (int l = c.L - 1; l >= 0; l--) xf16::inv2_ip(P.data(), (size_t)W << l, c.lw[l], c.lh[l], wk);
     std::vector<uint8_t> rgb(N * 3); xf16::irct(p[0].data(), p[1].data(), p[2].data(), N, rgb.data());
