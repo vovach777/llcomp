@@ -199,6 +199,22 @@ levels ≥ 3 share per orientation +0.03% (27 tables), levels ≥ 2 share +0.20%
 HL+LH+HH and levels ≥ 3 together +0.62% (9), HL+LH+HH and levels ≥ 2 +0.77% (6), one table per orientation +1.86% (9),
 one detail table per plane +2.26% (3), U and V share +0.37%.
 
+## Plain Rice with k from the parent (`rice_parent.py`, XDUMP planes, 12 CLIC images, whole image, 5 levels)
+
+Rice bits over the order-0 entropy of one table per band (= FSE without its header); k = bit_length(activity) + offset,
+the best offset per band (3 bits in a header); level 5 has no parent (static k):
+
+| level | share of detail bits | static k | k(parent) | k(2·parent + up + left) | k(4·parent + 2·up + up-left + up-right), no left |
+|---|---|---|---|---|---|
+| 1 C / Y | 39% / 30% | +11.9 / +11.0% | +7.4 / +5.5% | +3.5 / −1.8% | +4.0 / −1.4% |
+| 2 C / Y | 13% / 9% | +10.0 / +11.5% | +6.8 / +5.9% | +0.2 / −2.9% | +0.5 / −2.5% |
+| 3 C / Y | 4% / 2.5% | +8.2 / +10.5% | +7.2 / +6.7% | −0.8 / −3.2% | −0.6 / −2.7% |
+| 4 C / Y | 1% / 0.7% | +7.0 / +8.6% | +7.6 / +7.7% | −0.6 / −2.4% | −0.3 / −1.8% |
+
+Totals: parent only +6.6% (all levels), +7.1% on levels ≥ 3. Parent + row above (rows independent): all levels +0.89%,
+levels ≥ 2 −0.76%, levels ≥ 3 −0.86% vs a table per band, with no tables at all. Rice loses on chroma level 1
+(2.5 bits/sym, many zeros: a unary bit costs too much there).
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.

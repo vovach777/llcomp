@@ -132,6 +132,7 @@ static std::vector<uint8_t> enc_ip(const uint8_t* rgb, int W, int H, double& txf
     double t0 = now(); xf16::rct(rgb, N, p[0].data(), p[1].data(), p[2].data());
     for (auto& P : p) for (int l = 0; l < c.L; l++) xf16::fwd2_ip(P.data(), (size_t)W << l, c.lw[l], c.lh[l], wk);
     txf = now() - t0; t0 = now();
+    if (const char* fn = getenv("XDUMP")) { FILE* f = fopen(fn, "wb"); int32_t hd[2] = {W, H}; fwrite(hd, 4, 2, f); for (auto& P : p) fwrite(P.data(), 2, N, f); fclose(f); }   // transformed planes, in-place layout
     Out o; o.raw(&W, 4); o.raw(&H, 4); std::vector<uint16_t> s(N); std::vector<uint8_t> t; int16_t* const pp[3] = {p[0].data(), p[1].data(), p[2].data()};
     enc_planes(pp, W, H, o, s, t);
     tent = now() - t0; return o.b;
