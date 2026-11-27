@@ -229,6 +229,29 @@ Hybrid in the codec (RICE=n: detail levels ≥ n by Rice with k from parent + ro
 Speed (6 images, first naive Rice: scalar activity per coefficient, refill per symbol): whole image dec 136 → 80 MP/s
 with RICE=2; MODE=3 64: 96 → 92 MP/s with RICE=3 (enc 88 → 69).
 
+## Parent + row above as the context plane: CTX=n (whole image, full decomposition, no tiles)
+
+Every detail coefficient gets class = min(bit_length((4|parent| + 2|up| + |up-left| + |up-right| + 4) >> 3), n − 1)
+(coarsest detail level: (6|up| + |up-left| + |up-right| + 4) >> 3). The class is not coded. The symbols of each class
+go to their own FSE4 stream over the full zigzag alphabet (no escape); the decoder unpacks the n streams of a band, then
+walks it in raster order and takes the next symbol from the stream of the computed class. No left neighbour: rows
+depend only on the row above. LL: MED + FSE4 as before.
+
+CLIC valid, 41 images, all byte-exact:
+
+| | total bytes | vs J2K | better than J2K | worst |
+|---|---|---|---|---|
+| CTX=4 | 100 721 270 | +0.18% | 20 / 41 | alejandro-escamilla +3.8% |
+| **CTX=6** | **100 222 549** | **−0.32%** | 23 / 41 | alejandro-escamilla +3.1% |
+| CTX=8 | 100 342 407 | −0.20% | 21 / 41 | |
+| CTX=6, class from the parent only (CTXP=1) | 102 634 230 | +2.08% | 7 / 41 | michael-durana +7.0% |
+| CTX=6 + Rice on levels ≥ 3 | 100 293 518 | −0.25% | 24 / 41 | |
+
+Speed (6 images, 1 thread, sandbox with AVX-512): base FSE4 enc 111 / dec 150 MP/s; CTX=6 enc 72 / dec 90 MP/s
+(dec: FSE4 67 ms, class rows + walk 74 ms, transform 31 ms). The walk uses AVX-512 VBMI2: per class a compress-store
+(encoder) / expand-load (decoder) of 32 coefficients (`vpcompressw` / `vpexpandw`); without it a 4-chain scalar walk
+(AVX2 build: dec 55 MP/s, same bytes). First versions: scalar walk 43 MP/s.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.

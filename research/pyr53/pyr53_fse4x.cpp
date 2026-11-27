@@ -148,6 +148,100 @@ static void dec_rice(In& in, int16_t* P, int W, const std::vector<BandIP>& bs, s
         act_row(y ? brow(P, W, b, y - 1) : nullptr, pb ? brow(P, W, *pb, std::min(y >> 1, pb->h - 1)) : nullptr, b.w, pb ? pb->w : 0, kc.data());
         for (int x = 0; x < b.w; x++) r[x] = unzz16(uint16_t(br.rice(std::clamp(kc[x] + off, 0, 15)))); }
 }
+// ---- CTX=n: every detail band coded by FSE4 over the full zigzag alphabet with n tables per band. The table of a
+// coefficient = min(bit_length(activity), n - 1), activity as for Rice (act_row: parent + row above; the coarsest
+// detail level: row above only). CTXP=1: parent only. The class is never coded: the symbols of each class go to
+// their own FSE4 stream (var count + stream); the decoder unpacks all class streams of the band first, then walks
+// the band in raster order, computes the class from already decoded values and takes the next symbol of that class.
+static double g_tf = 0;   // time spent in the FSE4 stream decoder
+static int g_ctx = getenv("CTX") ? std::min(16, atoi(getenv("CTX"))) : 0, g_ctxp = getenv("CTXP") ? atoi(getenv("CTXP")) : 0;
+static inline bool ctx_band(size_t bi) { return g_ctx > 0 && bi > 0; }
+// class row: branch-free, vectorised in int16 (activity < 2^13). class = min(bit_length(a), NT) = number of the
+// thresholds 1, 2, 4, ... 2^(NT-1) that a reaches; NT = n - 1 is a template parameter so the compares unroll.
+template <int NT> static void cls_row_t(const int16_t* up, const int16_t* par, int w, int pw, uint8_t* __restrict kc) {
+    thread_local std::vector<int16_t> au, ap, aa; if ((int)au.size() < w + 2) { au.resize(w + 2); ap.resize(w + 1); aa.resize(w); }
+    int16_t* __restrict A = aa.data(); int16_t* __restrict Pp = ap.data(); int16_t* __restrict Uu = au.data();
+    if (up) { for (int x = 0; x < w; x++) Uu[x + 1] = int16_t(iabs16(up[x])); Uu[0] = Uu[1]; Uu[w + 1] = Uu[w]; }
+    else for (int x = 0; x < w + 2; x++) Uu[x] = 0;
+    if (par) { const int full = std::min(w, 2 * pw); for (int x = 0; x < full; x++) Pp[x] = int16_t(iabs16(par[x >> 1])); for (int x = full; x < w; x++) Pp[x] = int16_t(iabs16(par[pw - 1])); }
+    const int16_t* __restrict U = Uu + 1;
+    if (par && !g_ctxp) for (int x = 0; x < w; x++) A[x] = int16_t((4 * Pp[x] + 2 * U[x] + U[x - 1] + U[x + 1] + 4) >> 3);
+    else if (par) for (int x = 0; x < w; x++) A[x] = Pp[x];
+    else for (int x = 0; x < w; x++) A[x] = int16_t((6 * U[x] + U[x - 1] + U[x + 1] + 4) >> 3);
+    for (int x = 0; x < w; x++) { int16_t a = A[x], c = 0;
+        for (int t = 0; t < NT; t++) c = int16_t(c + (a >= int16_t(1 << t)));
+        kc[x] = uint8_t(c); }
+}
+static void cls_row(const int16_t* up, const int16_t* par, int w, int pw, uint8_t* kc) {
+    switch (g_ctx - 1) {
+        case 1: return cls_row_t<1>(up, par, w, pw, kc); case 2: return cls_row_t<2>(up, par, w, pw, kc); case 3: return cls_row_t<3>(up, par, w, pw, kc);
+        case 4: return cls_row_t<4>(up, par, w, pw, kc); case 5: return cls_row_t<5>(up, par, w, pw, kc); case 6: return cls_row_t<6>(up, par, w, pw, kc);
+        case 7: return cls_row_t<7>(up, par, w, pw, kc); case 8: return cls_row_t<8>(up, par, w, pw, kc); case 9: return cls_row_t<9>(up, par, w, pw, kc);
+        case 10: return cls_row_t<10>(up, par, w, pw, kc); case 11: return cls_row_t<11>(up, par, w, pw, kc); case 12: return cls_row_t<12>(up, par, w, pw, kc);
+        default: throw std::runtime_error("CTX must be 2..13"); }
+}
+// Walk a row in class order with 4 independent pointer chains: the row is cut into 4 segments, the class counts of
+// each segment give each segment its own starting pointers, and the 4 segments advance together (one pointer chain
+// through memory would serialise on store-to-load forwarding).
+template <class T, class F> static inline void walk4(const uint8_t* __restrict kc, int w, int nc, T** ptr, F f) {
+    const int seg = (w + 3) / 4; int s[5]; for (int j = 0; j < 5; j++) s[j] = std::min(w, j * seg);
+    T* lp[4][16];
+    for (int k = 0; k < nc; k++) lp[0][k] = ptr[k];
+    for (int j = 1; j < 4; j++) for (int k = 0; k < nc; k++) { int c = 0; for (int x = s[j - 1]; x < s[j]; x++) c += kc[x] == k; lp[j][k] = lp[j - 1][k] + c; }
+    for (int k = 0; k < nc; k++) { int c = 0; for (int x = s[3]; x < s[4]; x++) c += kc[x] == k; ptr[k] = lp[3][k] + c; }
+    const int n3 = s[4] - s[3];   // the last segment is the shortest
+    for (int i = 0; i < n3; i++) { const int x0 = i, x1 = seg + i, x2 = 2 * seg + i, x3 = 3 * seg + i;
+        f(x0, lp[0][kc[x0]]++); f(x1, lp[1][kc[x1]]++); f(x2, lp[2][kc[x2]]++); f(x3, lp[3][kc[x3]]++); }
+    for (int j = 0; j < 3; j++) for (int x = s[j] + n3; x < s[j + 1]; x++) f(x, lp[j][kc[x]]++);
+}
+#if defined(__AVX512VBMI2__) && defined(__AVX512BW__) && defined(__AVX512VL__)
+#include <immintrin.h>
+// AVX-512 VBMI2: 32 coefficients per step. Encoder: per class, compress-store the lanes of that class into its stream
+// (vpcompressw); decoder: per class, expand-load the next popcount(mask) symbols of its stream into those lanes
+// (vpexpandw). kc must have 32 bytes of padding set to 0xff (matches no class).
+static inline void row_put_simd(const uint8_t* kc, int w, int nc, uint16_t** ptr, const int16_t* r) {
+    for (int x = 0; x < w; x += 32) { const int nv = std::min(32, w - x); const __mmask32 valid = nv == 32 ? ~0u : (1u << nv) - 1;
+        __m512i v = _mm512_maskz_loadu_epi16(valid, r + x); __m512i z = _mm512_xor_si512(_mm512_slli_epi16(v, 1), _mm512_srai_epi16(v, 15));
+        __m256i kv = _mm256_loadu_si256((const __m256i*)(kc + x));
+        for (int k = 0; k < nc; k++) { __mmask32 m = _mm256_cmpeq_epi8_mask(kv, _mm256_set1_epi8(char(k))) & valid;
+            _mm512_mask_compressstoreu_epi16(ptr[k], m, z); ptr[k] += __builtin_popcount(m); } }
+}
+static inline void row_get_simd(const uint8_t* kc, int w, int nc, const uint16_t** ptr, int16_t* r) {
+    for (int x = 0; x < w; x += 32) { const int nv = std::min(32, w - x); const __mmask32 valid = nv == 32 ? ~0u : (1u << nv) - 1;
+        __m256i kv = _mm256_loadu_si256((const __m256i*)(kc + x)); __m512i z = _mm512_setzero_si512();
+        for (int k = 0; k < nc; k++) { __mmask32 m = _mm256_cmpeq_epi8_mask(kv, _mm256_set1_epi8(char(k))) & valid;
+            z = _mm512_mask_expandloadu_epi16(z, m, ptr[k]); ptr[k] += __builtin_popcount(m); }
+        __m512i v = _mm512_xor_si512(_mm512_srli_epi16(z, 1), _mm512_sub_epi16(_mm512_setzero_si512(), _mm512_and_si512(z, _mm512_set1_epi16(1))));
+        _mm512_mask_storeu_epi16(r + x, valid, v); }
+}
+#define PYR53_SIMD_WALK 1
+#endif
+struct CtxBuf { std::vector<std::vector<uint16_t>> c; std::vector<uint8_t> kc; std::vector<size_t> pos; };
+static void enc_ctx(Out& o, const int16_t* P, int W, const std::vector<BandIP>& bs, size_t bi, CtxBuf& cb, std::vector<uint8_t>& t) {
+    const BandIP& b = bs[bi]; const BandIP* pb = bi >= 4 ? &bs[bi - 3] : nullptr; const size_t n = (size_t)b.w * b.h; cb.c.resize(g_ctx); cb.kc.assign(b.w + 32, 0xff);
+    uint16_t* ptr[16]; for (int k = 0; k < g_ctx; k++) { if (cb.c[k].size() < n) cb.c[k].resize(n); ptr[k] = cb.c[k].data(); }
+    for (int y = 0; y < b.h; y++) { const int16_t* r = brow((int16_t*)P, W, b, y);
+        cls_row(y ? brow((int16_t*)P, W, b, y - 1) : nullptr, pb ? brow((int16_t*)P, W, *pb, std::min(y >> 1, pb->h - 1)) : nullptr, b.w, pb ? pb->w : 0, cb.kc.data());
+#ifdef PYR53_SIMD_WALK
+        row_put_simd(cb.kc.data(), b.w, g_ctx, ptr, r); }
+#else
+        walk4(cb.kc.data(), b.w, g_ctx, ptr, [&](int x, uint16_t* q) { *q = zz16(r[x]); }); }
+#endif
+    for (int k = 0; k < g_ctx; k++) { size_t m = size_t(ptr[k] - cb.c[k].data()); o.var(m); if (m) put_stream(o, cb.c[k].data(), m, t); }
+}
+static void dec_ctx(In& in, int16_t* P, int W, const std::vector<BandIP>& bs, size_t bi, CtxBuf& cb) {
+    const BandIP& b = bs[bi]; const BandIP* pb = bi >= 4 ? &bs[bi - 3] : nullptr; cb.c.resize(g_ctx); cb.kc.assign(b.w + 32, 0xff);
+    double tf = now();
+    for (int k = 0; k < g_ctx; k++) { size_t n = in.var(); if (n > (size_t)b.w * b.h) throw std::runtime_error("class count"); if (cb.c[k].size() < n) cb.c[k].resize(n); if (n) get_stream(in, cb.c[k].data(), n); }
+    g_tf += now() - tf; const uint16_t* ptr[16]; for (int k = 0; k < g_ctx; k++) ptr[k] = cb.c[k].data();
+    for (int y = 0; y < b.h; y++) { int16_t* r = brow(P, W, b, y);
+        cls_row(y ? brow(P, W, b, y - 1) : nullptr, pb ? brow(P, W, *pb, std::min(y >> 1, pb->h - 1)) : nullptr, b.w, pb ? pb->w : 0, cb.kc.data());
+#ifdef PYR53_SIMD_WALK
+        row_get_simd(cb.kc.data(), b.w, g_ctx, ptr, r); }
+#else
+        walk4(cb.kc.data(), b.w, g_ctx, ptr, [&](int x, const uint16_t* q) { r[x] = unzz16(*q); }); }
+#endif
+}
 // ---- coding of three transformed planes (row stride = W) into / out of a byte stream; no allocation inside
 static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<uint16_t>& s, std::vector<uint8_t>& t) {
     Ctx c = levels(W, H); auto bs = bands_ip(c); if (s.size() < (size_t)W * H) s.resize((size_t)W * H);
@@ -159,14 +253,15 @@ static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<ui
                 const int16_t* u = brow(P, W, b, y - 1); d[0] = zz16(int16_t(r[0] - u[0]));
                 for (int x = 1; x < b.w; x++) d[x] = zz16(int16_t(r[x] - medf(r[x - 1], u[x], u[x - 1]))); } }
         else if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; enc_rice(o, P, W, bs, bi, kc, t); continue; }
+        else if (ctx_band(bi)) { thread_local CtxBuf cb; enc_ctx(o, P, W, bs, bi, cb, t); continue; }
         else for (int y = 0; y < b.h; y++) { const int16_t* r = brow(P, W, b, y); uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) d[x] = zz16(r[x]); k += b.w; }
         if (!mg || (bi - 1) % 3 == 2) put_stream(o, s.data(), k, t); } }
 }
-static double g_tf = 0;
 static void dec_planes(In& in, int16_t* const p[3], int W, int H, std::vector<uint16_t>& s) {
     Ctx c = levels(W, H); auto bs = bands_ip(c); if (s.size() < (size_t)W * H) s.resize((size_t)W * H);
     for (int pi = 0; pi < 3; pi++) { int16_t* P = p[pi]; size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; size_t n = (size_t)b.w * b.h; const bool mg = merged(bs, bi);
         if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; double tf = now(); dec_rice(in, P, W, bs, bi, kc); g_tf += now() - tf; continue; }
+        if (ctx_band(bi)) { thread_local CtxBuf cb; dec_ctx(in, P, W, bs, bi, cb); continue; }
         if (!mg || (bi - 1) % 3 == 0) { if (mg) n += (size_t)bs[bi + 1].w * bs[bi + 1].h + (size_t)bs[bi + 2].w * bs[bi + 2].h;
             double tf = now(); get_stream(in, s.data(), n); g_tf += now() - tf; k = 0; }
         if (bi == 0) { for (int y = 0; y < b.h; y++) { int16_t* r = brow(P, W, b, y); const uint16_t* d = s.data() + k; k += b.w;
