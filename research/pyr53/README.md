@@ -1,0 +1,44 @@
+# pyr53: pyramid 5/3 lossless prototype vs JPEG 2000
+
+Question: can a JPEG-2000-style pyramid (whole-image integer 5/3, coarse-to-fine) with our "table by scale" entropy
+stage beat JPEG 2000 lossless on size, and how slow is a plain first version?
+
+## Codec (`pyr53.cpp`)
+
+- Colour: RCT as JPEG 2000 (Y = (R+2G+B)>>2, U = B−G, V = R−G).
+- Transform: integer 5/3 lifting with update (JPEG 2000 reversible), symmetric extension, levels until the short side
+  of LL is ≤ 64 (max 6). Columns are lifted on whole rows (vector-friendly), rows per line. Values leave 0…255
+  (LL roughly −84…337, details up to ±400): int32 buffers, no clipping, no mod-256 folding.
+- Order: LL of the coarsest level first, then levels coarse → fine, subbands HL, LH, HH, raster.
+- LL: MED; context = |e| of left/up/up-right residuals + local gradient.
+- Details: no prediction; context activity = (2|left| + 2|up| + |up-left| + |up-right| + 2|parent| + 3) / 6
+  (parent = same subband one level coarser at (x/2, y/2)); 16 classes, ~1.6 per octave.
+- Tables: 4 sets × 16 (Y details, Y LL, chroma details, chroma LL), shared by all levels and orientations.
+  Symbol = min(zigzag, 15), 15 = escape, tail Rice with k per table (best k from the tail histogram).
+- Entropy: static rANS, 12-bit frequencies, byte renormalisation, one stream; tails in a separate bit stream.
+- Header: 2 bytes per frequency, uncompressed (~1.6–1.9 KB per image; not optimised yet).
+
+Round trip is checked byte-exact for every image (ok=1).
+
+## Results (sandbox Xeon 2.1 GHz, 1 thread; bpp = bits per pixel of the RGB image)
+
+| image | size | pyr53 | J2K (OpenJPEG, RCT, 6 res.) | Δ | pyr53 enc / dec | OpenJPEG dec |
+|---|---|---|---|---|---|---|
+| alexander-shustov-73 R (boards) | 1024×1361 | 12.591 | 12.821 | −1.8% | 10.9 / 10.1 MP/s | 2.0 MP/s |
+| clem-onojeghuo-33741 L (water) | 1024×1365 | 9.938 | 10.100 | −1.6% | 14.2 / 13.7 | 2.5 |
+| veeterzy-82537 (strawberry) | 2048×1366 | 11.018 | 11.296 | −2.5% | 12.4 / 12.7 | 2.3 |
+| felix-russell-saw-140699 (tattoo man) | 1750×1166 | 9.403 | 9.624 | −2.3% | 16.1 / 14.1 | 2.8 |
+| tattoo crop | 193×195 | 14.017 | 13.697 | +2.3% (header 1590 B = 2.4%) | | |
+
+Pillow saves JPEG 2000 with `mct=0` by default (no colour transform); without `mct=1` J2K is 9–30% larger, which
+would make any comparison look far too good. `j2k_ref.py` sets it.
+
+Time split: context + entropy ≈ 85–90%, transform ≈ 10% (scalar code, nothing vectorised by hand yet).
+
+## Next
+
+- Header: compress the tables (only the small crop loses to J2K, all of it is header).
+- Contexts: add sign / bias handling and per-level scale; try prediction of HH from neighbours (the predict-only
+  pyramid study showed −1…−3% vs MED with richer contexts).
+- Speed: interleaved rANS states, row-parallel detail decoding (context uses left neighbour now — drop it or keep).
+- Corpus: 585 CLIC through the bot, against OpenJPEG and our MED line.
