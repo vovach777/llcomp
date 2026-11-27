@@ -252,6 +252,25 @@ Speed (6 images, 1 thread, sandbox with AVX-512): base FSE4 enc 111 / dec 150 MP
 (encoder) / expand-load (decoder) of 32 coefficients (`vpcompressw` / `vpexpandw`); without it a 4-chain scalar walk
 (AVX2 build: dec 55 MP/s, same bytes). First versions: scalar walk 43 MP/s.
 
+CTXSW=1 (now the default with CTX): no class streams. One FSE4 bitstream per band; all class tables of the band share
+one tableLog, so the 4 interleaved states are valid in every table and each symbol is coded with the table of its
+class (encoder backwards with the CState's stateTable / symbolTT switched per symbol, decoder forwards with a flat u32
+table per class). Class rows are computed before a row is decoded (no left neighbour), the decoder writes straight
+into the band; states are kept in registers, rotated per row. Class rows: AVX-512BW in int16 (scalar / AVX2 otherwise).
+
+CLIC valid 41 images: 100 039 166 bytes, **−0.50% vs J2K**, better on 26 / 41 (class streams: −0.32%: one header
+and one stream per band instead of 6).
+
+Speed, 6 images, 1 thread (bytes identical between builds):
+
+| | AVX-512 build: enc / dec MP/s | AVX2 build: enc / dec MP/s |
+|---|---|---|
+| no context (CTX=0) | 112 / 150 | 119 / 156 |
+| class streams + expand / compress walk (CTXSW=0) | 90 / 118 | 59 / 64 |
+| table switch inside FSE4 (CTXSW=1) | 72 / 110 | 60 / 84 |
+
+Smaller tables do not buy much: CTXTL=10 instead of 12 is +7% decode speed for +0.8% size.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.
