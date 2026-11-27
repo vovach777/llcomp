@@ -69,7 +69,7 @@ static uint8_t CLS[4096];
 static void init_cls(){ for(int a=0;a<4096;a++){ double c=std::floor(1.6*std::log2(1.0+a*0.75)); CLS[a]=(uint8_t)std::min(15.0,c);} }
 static inline int cls_of(int a){ return CLS[a<4095?a:4095]; }
 // number of tables actually used per set (classes 0..15 are merged evenly): detail sets, LL sets
-static int NGD=16, NGL=2;   // LL needs 2 tables per set; details need all 16 (12: +0.1..0.7%, 8: +1..1.6%)
+static int NGD=16, NGL=1;   // LL needs 1 table per set (2: within 0.04%); details need all 16 (12: +0.1..0.7%, 8: +1..1.6%)
 static inline int merge(int c,int n){ return c*n/16; }
 
 // ---------------------------------------------------------------- rANS (ryg rans_byte style), 12-bit
