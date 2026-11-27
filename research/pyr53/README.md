@@ -77,6 +77,24 @@ FSE4 itself decodes at 1.1–1.4 ns per symbol (three symbols per pixel). The fi
 because of the glue around it (int32 Mallat planes, a scalar un-zigzag loop with the MED branch inside, the old
 transform), not because of FSE.
 
+## Cost of the contexts (`ctx_bench.cpp`)
+
+Detail contexts of pyr53 (|left|, |up|, |up-left|, |up-right|, |parent| → 20 classes) on the xf16 planes, no
+entropy coding, 1 thread:
+
+| | boards | water | strawberry | tattoo man |
+|---|---|---|---|---|
+| A encoder: all known, row loops | 1.84 ns/coef | 2.17 | 2.10 | 2.13 |
+| B decoder chain: left only after the previous symbol | 6.32 | 7.49 | 7.48 | 7.45 |
+| C no left neighbour (rows independent) | 1.79 | 2.07 | 2.08 | 2.03 |
+
+Three coefficients per pixel: B alone limits the decoder to 45–53 MP/s, while FSE4 takes ~1.3 ns per symbol.
+A and C are not really vectorised yet (division by 6 and the class table lookup per coefficient); a computed
+class (bit length + next bit) should bring them well under 1 ns.
+
+Compression cost of dropping the left neighbour (pyr53, rANS, best weights 0,2,1,1): +1.0% overall
+(boards 12.645, water 10.013, strawberry 11.099, tattoo man 9.427, crop 13.847 bpp) — still 0.9–2.0% below J2K.
+
 ## Fast transform (`xf16.h`, `xf16_bench.cpp`)
 
 RCT + all 5/3 levels, forward and inverse, 1 thread, best of 9 (sandbox Xeon 2.1 GHz, AVX2):
