@@ -119,6 +119,19 @@ RCT + all 5/3 levels, forward and inverse, 1 thread, best of 9 (sandbox Xeon 2.1
 - Not done yet: threads (rows of the horizontal step and column strips of the vertical step are independent),
   plugging xf16 into the coder (the coder still uses int32 Mallat planes).
 
+## CLIC 2020 professional valid, all 41 images (sandbox, byte-exact round trip for all)
+
+| | total bytes | bpp | vs J2K | images better than J2K |
+|---|---|---|---|---|
+| J2K (OpenJPEG via Pillow, RCT, 6 res.) | 100 540 898 | 8.795 | | |
+| base (`pyr53_fse4x`, FSE4 per subband plane) | 107 477 866 | 9.402 | **+6.90%** | 3 / 41 |
+| context (`pyr53`, 42 tables, rANS) | 98 596 502 | 8.625 | **−1.93%** | 40 / 41 |
+
+- Base: from −0.8% (kazuend) to +20.6% (vita-vilcina); worst are images with large smooth / bokeh areas next to
+  texture (vita-vilcina +20.6%, wojciech-szaturski +20.2%, michael-durana +17.9%, stefan-kunze +17.4%): one table
+  per plane mixes flat and busy regions, which is exactly what the contexts separate.
+- Context: from −3.8% (schicka) to +0.6% (alejandro-escamilla, the only loss); per-image mean −1.97%.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.
