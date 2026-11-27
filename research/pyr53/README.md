@@ -168,6 +168,10 @@ Over the whole file FSE costs 1.93% above the order-0 entropy of its own streams
 101 711 477 bytes = +1.16% vs J2K. One stream for the three detail bands of a small level (MERGEN): 64×64 −0.02%,
 also 128×128 +0.3% — the shared histogram costs what the header saves.
 
+MODE=3: whole-image pyramid (all levels), every detail subband cut into TS×TS tiles in its own coordinates, one FSE4
+stream per (band tile, plane), CLIC valid total vs J2K: TS 512 +5.90%, 256 +4.21%, 128 +3.09%, 96 +2.96%,
+64 +2.73% (9.035 bpp; best pyramid base so far, still behind MED + FSE4 on 256 tiles, +2.44%).
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.

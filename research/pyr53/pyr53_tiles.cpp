@@ -5,6 +5,8 @@
 // MODE=2: one whole-image transform (as pyr53_fse4x); only the entropy is tiled: a tile of TS x TS pixels owns the
 //   region (TS >> (l+1))^2 of every subband of level l, and every (tile, subband, plane) region gets its own FSE4
 //   stream. Levels whose region side is below MINR (default 32), and LL, stay one stream per band.
+// MODE=3: whole-image transform, every detail subband cut into TS x TS tiles in its own coordinates (same TS for all
+//   levels; a band smaller than TS is one stream), one FSE4 stream per (band tile, plane). LL is one stream.
 // build: OUT=pyr53_tiles SRC=pyr53_tiles.cpp sh build_fse4.sh
 #define PYR53X_NO_MAIN
 #include "pyr53_fse4x.cpp"
@@ -36,7 +38,7 @@ static std::vector<uint8_t> dec_t1(const std::vector<uint8_t>& buf, double& txf,
 
 // ---- MODE 2: whole-image transform, tiled entropy regions
 template <class F> static void regions(const Ctx& c, const BandIP& b, size_t bi, F f) {   // f(x0, y0, w, h) per region
-    int R = bi == 0 ? 0 : g_ts >> (b.l + 1);
+    int R = bi == 0 ? 0 : g_mode == 3 ? g_ts : g_ts >> (b.l + 1);
     if (R < g_minr) { f(0, 0, b.w, b.h); return; }
     for (int y0 = 0; y0 < b.h; y0 += R) for (int x0 = 0; x0 < b.w; x0 += R) f(x0, y0, std::min(R, b.w - x0), std::min(R, b.h - y0));
 }
@@ -45,7 +47,7 @@ static std::vector<uint8_t> enc_t2(const uint8_t* rgb, int W, int H, double& txf
     double t0 = now(); xf16::rct(rgb, N, p[0].data(), p[1].data(), p[2].data());
     for (auto& P : p) for (int l = 0; l < c.L; l++) xf16::fwd2_ip(P.data(), (size_t)W << l, c.lw[l], c.lh[l], wk);
     txf = now() - t0; t0 = now();
-    Out o; o.var(W); o.var(H); o.var(g_ts); o.var(g_minr); std::vector<uint16_t> s(N); std::vector<uint8_t> t; auto bs = bands_ip(c);
+    Out o; o.var(W); o.var(H); o.var(g_mode); o.var(g_ts); o.var(g_minr); std::vector<uint16_t> s(N); std::vector<uint8_t> t; auto bs = bands_ip(c);
     for (auto& P : p) for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi];
         regions(c, b, bi, [&](int x0, int y0, int w, int h) { size_t k = 0;
             for (int y = y0; y < y0 + h; y++) { const int16_t* r = brow(P.data(), W, b, y);
@@ -56,7 +58,7 @@ static std::vector<uint8_t> enc_t2(const uint8_t* rgb, int W, int H, double& txf
     tent = now() - t0; return o.b;
 }
 static std::vector<uint8_t> dec_t2(const std::vector<uint8_t>& buf, double& txf, double& tent) {
-    In in{buf.data(), buf.data() + buf.size()}; int W = int(in.var()), H = int(in.var()); g_ts = int(in.var()); g_minr = int(in.var());
+    In in{buf.data(), buf.data() + buf.size()}; int W = int(in.var()), H = int(in.var()); g_mode = int(in.var()); g_ts = int(in.var()); g_minr = int(in.var());
     Ctx c = levels(W, H); size_t N = (size_t)W * H; std::vector<std::vector<int16_t>> p(3, std::vector<int16_t>(N)); xf16::Work wk;
     double t0 = now(); std::vector<uint16_t> s(N); auto bs = bands_ip(c); g_tf = 0;
     for (auto& P : p) for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi];
@@ -82,7 +84,7 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> rgb((size_t)W * H * 3); if (fread(rgb.data(), 1, rgb.size(), fp) != rgb.size()) return 1; fclose(fp);
         double exf = 1e9, een = 1e9, dxf = 1e9, den = 1e9, tf = 1e9; std::vector<uint8_t> b, d;
         for (int r = 0; r < reps; r++) { double a1, a2, a3, a4;
-            if (g_mode == 2) { b = enc_t2(rgb.data(), W, H, a1, a2); d = dec_t2(b, a3, a4); } else { b = enc_t1(rgb.data(), W, H, a1, a2); d = dec_t1(b, a3, a4); }
+            if (g_mode >= 2) { b = enc_t2(rgb.data(), W, H, a1, a2); d = dec_t2(b, a3, a4); } else { b = enc_t1(rgb.data(), W, H, a1, a2); d = dec_t1(b, a3, a4); }
             exf = std::min(exf, a1); een = std::min(een, a2); dxf = std::min(dxf, a3); den = std::min(den, a4); tf = std::min(tf, g_tf); }
         double mp = (double)W * H / 1e6;
         printf("%-24s %dx%d %9zu bytes %.3f bpp ok=%d | enc xf %.1f + ent %.1f ms = %.0f MP/s | dec ent %.1f (fse4 %.1f) + xf %.1f ms = %.0f MP/s\n", strrchr(argv[a], '/') ? strrchr(argv[a], '/') + 1 : argv[a], W, H, b.size(), 8.0 * b.size() / (W * H), d == rgb,
