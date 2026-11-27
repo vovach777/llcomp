@@ -271,6 +271,11 @@ Speed, 6 images, 1 thread (bytes identical between builds):
 
 Smaller tables do not buy much: CTXTL=10 instead of 12 is +7% decode speed for +0.8% size.
 
+CTXJ=1: a detail band of Y, U, V in one bitstream (hlc mode 7: Y_i U_i V_i, 4 states per plane = 12 chains). Bytes
+−0.004%, speed unchanged (AVX-512 dec 105–111 vs 109–110 MP/s, AVX2 81–82 vs 84–85; encoder 10–15% slower), so off by
+default. The decoder is not limited by the state chains but by the single bit reader (every read advances one
+bitsConsumed) and the instructions per symbol (class byte, table pointer, entry, shift, store).
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.

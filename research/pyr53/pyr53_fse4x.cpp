@@ -334,6 +334,85 @@ static void dec_ctxsw(In& in, int16_t* P, int W, const std::vector<BandIP>& bs, 
         cls_row(y ? brow(P, W, b, y - 1) : nullptr, pb ? brow(P, W, *pb, std::min(y >> 1, pb->h - 1)) : nullptr, b.w, pb ? pb->w : 0, kc.data());
         dec_ctxsw_row(d, kc.data(), b.w, r); }
 }
+// ---- CTXJ=1 (off by default: no speed gain measured): a detail band of Y, U and V in ONE bitstream, as hlc mode 7: symbol order
+// Y_i U_i V_i Y_i+1 ..., 4 states per plane (state of plane p for sample i: i & 3), every plane its own class tables
+// (one tableLog per plane). 12 independent state chains per sample for the out-of-order core. The decoder refills the
+// bit container once per sample (<= 3 x 13 bits). Bands are visited band-major (LL of the 3 planes, then each detail
+// band for Y, U, V together); a band only needs its own parent band, decoded before it.
+static int g_ctxj = getenv("CTXJ") ? atoi(getenv("CTXJ")) : 0;
+static void enc_ctxj(Out& o, int16_t* const p[3], int W, const std::vector<BandIP>& bs, size_t bi, std::vector<uint8_t>& tmp) {
+    const BandIP& b = bs[bi]; const BandIP* pb = bi >= 4 ? &bs[bi - 3] : nullptr; const size_t n = (size_t)b.w * b.h; const int nc = g_ctx;
+    thread_local std::vector<uint16_t> z[3]; thread_local std::vector<uint8_t> kc[3];
+    for (int q = 0; q < 3; q++) { z[q].resize(n); kc[q].resize(n + 32);
+        for (int y = 0; y < b.h; y++) { const int16_t* r = brow(p[q], W, b, y);
+            cls_row(y ? brow(p[q], W, b, y - 1) : nullptr, pb ? brow(p[q], W, *pb, std::min(y >> 1, pb->h - 1)) : nullptr, b.w, pb ? pb->w : 0, &kc[q][(size_t)y * b.w]);
+            uint16_t* zr = &z[q][(size_t)y * b.w]; for (int x = 0; x < b.w; x++) zr[x] = zz16(r[x]); } }
+    if (n < 4) { o.u8(0); for (int q = 0; q < 3; q++) o.raw(z[q].data(), n * 2); return; }
+    thread_local std::vector<unsigned> cnt; thread_local std::vector<FSE_CTable> ct(48 * FSE_CTABLE_SIZE_U32(13, 1023)); const size_t cts = FSE_CTABLE_SIZE_U32(13, 1023);
+    static const unsigned ctl = getenv("CTXTL") ? atoi(getenv("CTXTL")) : g_tl; const unsigned tcap = std::min(ctl, std::max(9u, bwv(uint32_t(n)) - 1 - 4));
+    tmp.resize(n * 6 + 2048 + 1800 * nc); uint8_t* dst = tmp.data(); const size_t cap = tmp.size(); size_t h = 0;
+    const void* stT[3][16]; const void* sTT[3][16]; FSE_CTable* CT[3][16];
+    for (int q = 0; q < 3; q++) { cnt.assign((size_t)nc * 1024, 0); unsigned nk[16] = {0}, mx[16] = {0}, present = 0, tl = 5;
+        for (size_t i = 0; i < n; ++i) { if (z[q][i] > 1023) throw std::runtime_error("symbol > 1023"); cnt[kc[q][i] * 1024 + z[q][i]]++; nk[kc[q][i]]++; }
+        for (int k = 0; k < nc; k++) { if (!nk[k]) continue; present |= 1u << k; unsigned* ck = &cnt[k * 1024]; int distinct = 0;
+            for (unsigned v = 0; v < 1024; ++v) if (ck[v]) { mx[k] = v; distinct++; }
+            if (distinct == 1) { unsigned v = mx[k] ? 0 : 1; ck[v] = 1; nk[k]++; mx[k] = std::max(mx[k], v); }
+            tl = std::max(tl, FSE_optimalTableLog(tcap, nk[k], mx[k])); }
+        dst[h++] = uint8_t(tl); dst[h++] = uint8_t(present); dst[h++] = uint8_t(present >> 8);
+        for (int k = 0; k < nc; k++) { if (!(present >> k & 1)) continue; short norm[1024];
+            if (FSE_isError(FSE_normalizeCount(norm, tl, &cnt[k * 1024], nk[k], mx[k]))) throw std::runtime_error("normalize");
+            size_t hh = FSE_writeNCount(dst + h, cap - h, norm, mx[k], tl); if (FSE_isError(hh)) throw std::runtime_error("ncount"); h += hh;
+            FSE_CTable* t = &ct[(q * 16 + k) * cts]; if (FSE_isError(FSE_buildCTableU16(t, norm, mx[k], tl))) throw std::runtime_error("ctable");
+            FSE_CState_t tmpst; FSE_initCState(&tmpst, t); stT[q][k] = tmpst.stateTable; sTT[q][k] = tmpst.symbolTT; CT[q][k] = t; } }
+    BIT_CStream_t bc; if (FSE_isError(BIT_initCStream(&bc, dst + h, cap - h))) throw std::runtime_error("bitstream");
+    FSE_CState_t st[3][4]; size_t i = n;
+    for (size_t j = 0; j < 4; ++j) { --i; for (int q = 0; q < 3; q++) FSE_initCState2(&st[q][i & 3], CT[q][kc[q][i]], z[q][i]); }
+    while (i > 0) { --i; const int l = int(i & 3);
+        for (int q = 3; q-- > 0;) { FSE_CState_t& S_ = st[q][l]; const int c = kc[q][i]; S_.stateTable = stT[q][c]; S_.symbolTT = sTT[q][c]; FSE_encodeSymbol(&bc, &S_, z[q][i]); }
+        BIT_flushBits(&bc); }
+    for (int k = 4; k-- > 0;) for (int q = 3; q-- > 0;) FSE_flushCState(&bc, &st[q][k]);
+    size_t cs = BIT_closeCStream(&bc); if (!cs) throw std::runtime_error("overflow");
+    o.u8(9); o.var(h + cs); o.raw(tmp.data(), h + cs);
+}
+struct CtxDec3 { BIT_DStream_t bd; uint32_t st[3][4]; const uint32_t* T[3][16]; size_t i = 0; std::vector<uint32_t> tab; };
+static void dec_ctxj(In& in, int16_t* const p[3], int W, const std::vector<BandIP>& bs, size_t bi) {
+    const BandIP& b = bs[bi]; const BandIP* pb = bi >= 4 ? &bs[bi - 3] : nullptr; const size_t n = (size_t)b.w * b.h; const int nc = g_ctx;
+    if (n < 4) { if (in.u8() != 0) throw std::runtime_error("ctx raw"); for (int q = 0; q < 3; q++) { const uint8_t* qq = in.take(n * 2);
+            for (size_t k = 0; k < n; k++) { uint16_t v; memcpy(&v, qq + 2 * k, 2); brow(p[q], W, b, int(k / b.w))[k % b.w] = unzz16(v); } } return; }
+    if (in.u8() != 9) throw std::runtime_error("ctxj mode"); size_t len = in.var(); const uint8_t* src = in.take(len); size_t h = 0;
+    thread_local CtxDec3 d; d.tab.resize((size_t)3 * nc << 13);
+    for (int q = 0; q < 3; q++) { if (h + 3 > len) throw std::runtime_error("ctxj header"); unsigned tl = src[h++]; unsigned present = src[h] | src[h + 1] << 8; h += 2;
+        if (tl < 5 || tl > 13) throw std::runtime_error("ctx tl");
+        for (int k = 0; k < nc; k++) { d.T[q][k] = nullptr; if (!(present >> k & 1)) continue; short norm[1024]; unsigned mx = 1023, tk;
+            size_t hh = FSE_readNCount(norm, &mx, &tk, src + h, len - h); if (FSE_isError(hh) || tk != tl) throw std::runtime_error("ctx ncount"); h += hh;
+            uint32_t* T = &d.tab[((size_t)q * nc + k) << 13]; if (!build_dtable(norm, mx, tl, T)) throw std::runtime_error("ctx spread"); d.T[q][k] = T; } }
+    if (FSE_isError(BIT_initDStream(&d.bd, src + h, len - h))) throw std::runtime_error("ctx bitstream");
+    // initial states: read in the reverse order of the encoder's flush; tableLog of plane q = header byte (stored again below)
+    unsigned tlq[3]; { size_t hq = 0; for (int q = 0; q < 3; q++) { tlq[q] = src[hq]; unsigned present = src[hq + 1] | src[hq + 2] << 8; hq += 3;
+            for (int k = 0; k < nc; k++) if (present >> k & 1) { short norm[1024]; unsigned mx = 1023, tk; hq += FSE_readNCount(norm, &mx, &tk, src + hq, len - hq); } } }
+    for (int k = 0; k < 4; ++k) for (int q = 0; q < 3; q++) { d.st[q][k] = uint32_t(BIT_readBits(&d.bd, tlq[q])); BIT_reloadDStream(&d.bd); }
+    thread_local std::vector<uint8_t> kc[3]; for (int q = 0; q < 3; q++) kc[q].resize(b.w + 32);
+    size_t i = 0;
+    for (int y = 0; y < b.h; y++) {
+        int16_t* r0 = brow(p[0], W, b, y); int16_t* r1 = brow(p[1], W, b, y); int16_t* r2 = brow(p[2], W, b, y);
+        for (int q = 0; q < 3; q++) cls_row(y ? brow(p[q], W, b, y - 1) : nullptr, pb ? brow(p[q], W, *pb, std::min(y >> 1, pb->h - 1)) : nullptr, b.w, pb ? pb->w : 0, kc[q].data());
+        const uint8_t* k0 = kc[0].data(); const uint8_t* k1 = kc[1].data(); const uint8_t* k2 = kc[2].data();
+        uint32_t A0 = d.st[0][i & 3], A1 = d.st[0][(i + 1) & 3], A2 = d.st[0][(i + 2) & 3], A3 = d.st[0][(i + 3) & 3];
+        uint32_t B0 = d.st[1][i & 3], B1 = d.st[1][(i + 1) & 3], B2 = d.st[1][(i + 2) & 3], B3 = d.st[1][(i + 3) & 3];
+        uint32_t C0 = d.st[2][i & 3], C1 = d.st[2][(i + 1) & 3], C2 = d.st[2][(i + 2) & 3], C3 = d.st[2][(i + 3) & 3];
+        BIT_DStream_t bd = d.bd; const uint32_t* const* TY = d.T[0]; const uint32_t* const* TU = d.T[1]; const uint32_t* const* TV = d.T[2];
+#define D1(Tq, kq, rq, Lk, x) { const uint32_t e = Tq[kq[x]][Lk]; rq[x] = unzz16(uint16_t(e >> 20)); Lk = (e & 0xffff) + uint32_t(BIT_readBits(&bd, (e >> 16) & 15)); }
+#define SAMPLE(La, Lb, Lc, x) { BIT_reloadDStream(&bd); D1(TY, k0, r0, La, x) D1(TU, k1, r1, Lb, x) D1(TV, k2, r2, Lc, x) }
+        int x = 0;
+        for (; x + 4 <= b.w; x += 4) { SAMPLE(A0, B0, C0, x) SAMPLE(A1, B1, C1, x + 1) SAMPLE(A2, B2, C2, x + 2) SAMPLE(A3, B3, C3, x + 3) }
+        const int t = b.w - x; if (t) { SAMPLE(A0, B0, C0, x) if (t > 1) SAMPLE(A1, B1, C1, x + 1) if (t > 2) SAMPLE(A2, B2, C2, x + 2) }
+#undef SAMPLE
+#undef D1
+        d.st[0][i & 3] = A0; d.st[0][(i + 1) & 3] = A1; d.st[0][(i + 2) & 3] = A2; d.st[0][(i + 3) & 3] = A3;
+        d.st[1][i & 3] = B0; d.st[1][(i + 1) & 3] = B1; d.st[1][(i + 2) & 3] = B2; d.st[1][(i + 3) & 3] = B3;
+        d.st[2][i & 3] = C0; d.st[2][(i + 1) & 3] = C1; d.st[2][(i + 2) & 3] = C2; d.st[2][(i + 3) & 3] = C3;
+        d.bd = bd; i += b.w; }
+}
 struct CtxBuf { std::vector<std::vector<uint16_t>> c; std::vector<uint8_t> kc; std::vector<size_t> pos; };
 static void enc_ctx(Out& o, const int16_t* P, int W, const std::vector<BandIP>& bs, size_t bi, CtxBuf& cb, std::vector<uint8_t>& t) {
     const BandIP& b = bs[bi]; const BandIP* pb = bi >= 4 ? &bs[bi - 3] : nullptr; const size_t n = (size_t)b.w * b.h; cb.c.resize(g_ctx); cb.kc.assign(b.w + 32, 0xff);
@@ -363,6 +442,7 @@ static void dec_ctx(In& in, int16_t* P, int W, const std::vector<BandIP>& bs, si
 // ---- coding of three transformed planes (row stride = W) into / out of a byte stream; no allocation inside
 static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<uint16_t>& s, std::vector<uint8_t>& t) {
     Ctx c = levels(W, H); auto bs = bands_ip(c); if (s.size() < (size_t)W * H) s.resize((size_t)W * H);
+    const bool joint = g_ctx > 0 && g_ctxsw && g_ctxj;
     for (size_t pi = 0; pi < 3; pi++) { int16_t* P = p[pi]; size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; const bool mg = merged(bs, bi);
         if (!mg || (bi - 1) % 3 == 0) k = 0;
         g_sp = int(pi); g_sl = bi == 0 ? c.L : b.l + 1; g_sb = bi == 0 ? 0 : int((bi - 1) % 3) + 1;
@@ -371,14 +451,18 @@ static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<ui
                 const int16_t* u = brow(P, W, b, y - 1); d[0] = zz16(int16_t(r[0] - u[0]));
                 for (int x = 1; x < b.w; x++) d[x] = zz16(int16_t(r[x] - medf(r[x - 1], u[x], u[x - 1]))); } }
         else if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; enc_rice(o, P, W, bs, bi, kc, t); continue; }
+        else if (joint) continue;                                        // detail bands: jointly below
         else if (ctx_band(bi) && g_ctxsw) { enc_ctxsw(o, P, W, bs, bi, t); continue; }
         else if (ctx_band(bi)) { thread_local CtxBuf cb; enc_ctx(o, P, W, bs, bi, cb, t); continue; }
         else for (int y = 0; y < b.h; y++) { const int16_t* r = brow(P, W, b, y); uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) d[x] = zz16(r[x]); k += b.w; }
         if (!mg || (bi - 1) % 3 == 2) put_stream(o, s.data(), k, t); } }
+    if (joint) for (size_t bi = 1; bi < bs.size(); bi++) if (!rice_band(bs[bi], bi)) enc_ctxj(o, p, W, bs, bi, t);
 }
 static void dec_planes(In& in, int16_t* const p[3], int W, int H, std::vector<uint16_t>& s) {
     Ctx c = levels(W, H); auto bs = bands_ip(c); if (s.size() < (size_t)W * H) s.resize((size_t)W * H);
+    const bool joint = g_ctx > 0 && g_ctxsw && g_ctxj;
     for (int pi = 0; pi < 3; pi++) { int16_t* P = p[pi]; size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; size_t n = (size_t)b.w * b.h; const bool mg = merged(bs, bi);
+        if (joint && bi > 0 && !rice_band(b, bi)) continue;
         if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; double tf = now(); dec_rice(in, P, W, bs, bi, kc); g_tf += now() - tf; continue; }
         if (ctx_band(bi) && g_ctxsw) { dec_ctxsw(in, P, W, bs, bi); continue; }
         if (ctx_band(bi)) { thread_local CtxBuf cb; dec_ctx(in, P, W, bs, bi, cb); continue; }
@@ -389,6 +473,7 @@ static void dec_planes(In& in, int16_t* const p[3], int W, int H, std::vector<ui
                 const int16_t* u = brow(P, W, b, y - 1); int a = r[0] = int16_t(u[0] + unzz16(d[0]));
                 for (int x = 1; x < b.w; x++) r[x] = int16_t(a = medf(a, u[x], u[x - 1]) + unzz16(d[x])); } }
         else for (int y = 0; y < b.h; y++) { int16_t* r = brow(P, W, b, y); const uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) r[x] = unzz16(d[x]); k += b.w; } } }
+    if (joint) for (size_t bi = 1; bi < bs.size(); bi++) if (!rice_band(bs[bi], bi)) dec_ctxj(in, p, W, bs, bi);
 }
 static std::vector<uint8_t> enc_ip(const uint8_t* rgb, int W, int H, double& txf, double& tent) {
     Ctx c = levels(W, H); size_t N = (size_t)W * H; std::vector<std::vector<int16_t>> p(3, std::vector<int16_t>(N)); xf16::Work wk;
