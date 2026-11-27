@@ -68,6 +68,9 @@ static void inv2(int32_t*P,int W,int w,int h,std::vector<int32_t>&tmp){
 static uint8_t CLS[4096];
 static void init_cls(){ for(int a=0;a<4096;a++){ double c=std::floor(1.6*std::log2(1.0+a*0.75)); CLS[a]=(uint8_t)std::min(15.0,c);} }
 static inline int cls_of(int a){ return CLS[a<4095?a:4095]; }
+// number of tables actually used per set (classes 0..15 are merged evenly): detail sets, LL sets
+static int NGD=16, NGL=2;   // LL needs 2 tables per set; details need all 16 (12: +0.1..0.7%, 8: +1..1.6%)
+static inline int merge(int c,int n){ return c*n/16; }
 
 // ---------------------------------------------------------------- rANS (ryg rans_byte style), 12-bit
 static const int PB=12; static const uint32_t PT=1u<<PB, RL=1u<<23;
@@ -120,7 +123,7 @@ static Ctx levels(int W,int H){ Ctx c; c.W=W;c.H=H; c.lw.push_back(W); c.lh.push
 // callback(set, x, y, ctxclass, value-ref)
 template<class F> static void walk(Plane&P,const Ctx&c,int chroma,F&&f){
     int W=c.W; int Lw=c.lw[c.L], Lh=c.lh[c.L];
-    int setLL=chroma?3:1, setD=chroma?2:0;
+    int setLL=chroma?3:1, setD=(chroma && !getenv("SHARED"))?2:0;
     // LL: MED, context from |e| of left/up/up-right neighbours (residuals kept in E)
     std::vector<int32_t> E((size_t)Lw*Lh,0);
     for(int y=0;y<Lh;y++) for(int x=0;x<Lw;x++){
@@ -129,7 +132,7 @@ template<class F> static void walk(Plane&P,const Ctx&c,int chroma,F&&f){
         int pr = cc>=std::max(a,b)? std::min(a,b) : cc<=std::min(a,b)? std::max(a,b) : a+b-cc;
         int ea= x? std::abs(E[(size_t)y*Lw+x-1]):0, eb= y? std::abs(E[(size_t)(y-1)*Lw+x]):0, ec= (y&&x+1<Lw)? std::abs(E[(size_t)(y-1)*Lw+x+1]):0;
         int act= ea+eb+(ec>>1) + (std::abs(a-cc)+std::abs(b-cc))/2;
-        int e=f(setLL,cls_of(act),p,pr);
+        int e=f(setLL,merge(cls_of(act),NGL),p,pr);
         E[(size_t)y*Lw+x]=e;
     }
     for(int l=c.L;l>=1;l--){
@@ -146,7 +149,7 @@ template<class F> static void walk(Plane&P,const Ctx&c,int chroma,F&&f){
                     int lft= x? std::abs(row[x-1]):0, u= up? std::abs(up[x]):0, ul= (up&&x)? std::abs(up[x-1]):0, ur=(up&&x+1<bw)? std::abs(up[x+1]):0;
                     int par= prow? std::abs(prow[std::min(x>>1,pbw-1)]) : (u+lft);
                     int act= (2*lft+2*u+ul+ur+2*par+3)/6;
-                    f(setD,cls_of(act),&row[x],0);
+                    f(setD,merge(cls_of(act),NGD),&row[x],0);
                 }
             }
         }
@@ -218,7 +221,7 @@ static std::vector<Plane> decode(const Stream&st,double&t_xf,double&t_ent){
 }
 
 int main(int argc,char**argv){
-    init_cls();
+    init_cls(); if(getenv("NGD")) NGD=atoi(getenv("NGD")); if(getenv("NGL")) NGL=atoi(getenv("NGL"));
     double tot_raw=0,tot_out=0;
     for(int a=1;a<argc;a++){
         FILE*fp=fopen(argv[a],"rb"); int W,H,mx; if(!fp||fscanf(fp,"P6 %d %d %d",&W,&H,&mx)!=3){ fprintf(stderr,"bad %s\n",argv[a]); continue; } fgetc(fp);
