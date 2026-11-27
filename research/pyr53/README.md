@@ -61,6 +61,22 @@ tableLog ≤ 12, full zigzag alphabet < 1024, no escape). bpp, 1 thread, 2 share
   table switch per symbol are what costs now; the inverse transform is ~30% of the base decode.
 - A hand-written tANS that was here first is removed: FSE comes from plt2 (third_party/fse + FSE4).
 
+## Base line, fast (`pyr53_fse4x.cpp`)
+
+Same streams and bytes as `pyr53_fse4.cpp`, but int16 planes in the xf16 in-place layout, xf16 transform, and
+tight per-row zigzag / un-zigzag loops (detail bands vectorised, MED only on the tiny LL). Best of 5, 1 thread:
+
+| image | bpp | enc | dec (of it: FSE4 decode / transform) |
+|---|---|---|---|
+| boards | 13.507 | 118 MP/s | 144 MP/s (5.7 / 2.9 ms of 9.7) |
+| water | 10.462 | 119 | 146 (5.8 / 2.7 of 9.6) |
+| strawberry | 11.823 | 122 | 148 (11.5 / 5.5 of 18.9) |
+| tattoo man | 9.595 | 121 | 153 (8.3 / 3.8 of 13.4) |
+
+FSE4 itself decodes at 1.1–1.4 ns per symbol (three symbols per pixel). The first base line ran at 30–50 MP/s
+because of the glue around it (int32 Mallat planes, a scalar un-zigzag loop with the MED branch inside, the old
+transform), not because of FSE.
+
 ## Fast transform (`xf16.h`, `xf16_bench.cpp`)
 
 RCT + all 5/3 levels, forward and inverse, 1 thread, best of 9 (sandbox Xeon 2.1 GHz, AVX2):
