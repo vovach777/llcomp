@@ -156,6 +156,18 @@ no wavelet at all (levels() stops at once): MED + FSE4 per 64×64 tile beats eve
 
 Without contexts every extra level costs; one table per subband plane cannot use what the pyramid gives.
 
+Cost per level, 256 tiles, LL 64 (STAT=1; level 1 = finest details, 2 = 64×64 bands, ~4000 symbols per stream):
+
+| level | streams' bits/sym over order-0 entropy | of it NCount header |
+|---|---|---|
+| 2 (64×64, 4005 sym) | Y +4.6…6.1%, chroma +2.7…3.4% | Y 3.5…5.1%, chroma 1.8…2.4% |
+| 1 (128×128, 14.7 K sym) | Y +1.3…1.7%, chroma +0.8…0.9% | Y 0.7…0.9%, chroma 0.4…0.5% |
+
+Over the whole file FSE costs 1.93% above the order-0 entropy of its own streams (headers 1.30%; the 64×64 level alone
+1.09%); whole image without tiles: 0.63% (headers 0.20%). Even an ideal coder with no header would be at
+101 711 477 bytes = +1.16% vs J2K. One stream for the three detail bands of a small level (MERGEN): 64×64 −0.02%,
+also 128×128 +0.3% — the shared histogram costs what the header saves.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.

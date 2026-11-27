@@ -71,8 +71,12 @@ static std::vector<uint8_t> dec_t2(const std::vector<uint8_t>& buf, double& txf,
     txf = now() - t0; return rgb;
 }
 
+// STAT=1: per (level, band, Y/chroma) totals over all files, printed at the end (one encode per file)
+struct St { double n = 0, bytes = 0, hdr = 0, ent = 0, streams = 0; };
+static St g_st[8][4][2];
+static void stat_cb(int p, int l, int b, size_t n, size_t bytes, size_t hdr, double ent) { St& s = g_st[l][b][p > 0]; s.n += n; s.bytes += bytes; s.hdr += hdr; s.ent += ent; s.streams += 1; }
 int main(int argc, char** argv) {
-    double tr = 0, to = 0; int reps = envi("REPS", 3);
+    double tr = 0, to = 0; int reps = envi("REPS", 3); if (envi("STAT", 0)) { g_stat = stat_cb; reps = 1; }
     for (int a = 1; a < argc; a++) {
         FILE* fp = fopen(argv[a], "rb"); int W, H, mx; if (!fp || fscanf(fp, "P6 %d %d %d", &W, &H, &mx) != 3) continue; fgetc(fp);
         std::vector<uint8_t> rgb((size_t)W * H * 3); if (fread(rgb.data(), 1, rgb.size(), fp) != rgb.size()) return 1; fclose(fp);
@@ -86,4 +90,9 @@ int main(int argc, char** argv) {
         tr += W * H * 3; to += b.size();
     }
     if (argc > 2) printf("TOTAL %.0f -> %.0f bytes, %.3f bpp\n", tr, to, 8 * to / (tr / 3));
+    if (g_stat) { const char* bn[4] = {"LL", "HL", "LH", "HH"}; double T = to;
+        printf("lev band pl  streams  sym/stream   bits/sym  H0/sym  header%%  overhead%%  share%%\n");
+        for (int l = 7; l >= 0; l--) for (int b = 0; b < 4; b++) for (int c = 0; c < 2; c++) { St& s = g_st[l][b][c]; if (!s.streams) continue;
+            printf("%3d %4s %2s %8.0f %11.0f %10.3f %7.3f %8.2f %10.2f %7.2f\n", l, bn[b], c ? "C" : "Y", s.streams, s.n / s.streams, 8 * s.bytes / s.n, s.ent / s.n,
+                100 * s.hdr / s.bytes, 100 * (8 * s.bytes / s.ent - 1), 100 * s.bytes / T); } }
 }

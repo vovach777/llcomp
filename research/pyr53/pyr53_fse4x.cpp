@@ -58,15 +58,21 @@ static void fse4_dec(uint16_t* out, size_t n, const uint8_t* src, size_t c) {
     BIT_reloadDStream(&bd); for (size_t k = 0; i < n; ++i, ++k) { uint32_t e = t[st[k]]; out[i] = uint16_t(e >> 20); st[k] = (e & 0xffff) + uint32_t(BIT_readBits(&bd, (e >> 16) & 15)); }
 #undef DEC1
 }
+// optional per-stream statistics (set g_stat): plane, level, band (0 LL, 1 HL, 2 LH, 3 HH), symbols, bytes, NCount header, order-0 entropy bits
+static int g_sp = 0, g_sl = 0, g_sb = 0;
+static void (*g_stat)(int p, int l, int b, size_t n, size_t bytes, size_t hdr, double ent) = nullptr;
 // stream: 1 = constant, 0 = raw u16, 6 = FSE4 (as hlc); alphabet < 1024 (checked)
 static void put_stream(Out& o, const uint16_t* s, size_t n, std::vector<uint8_t>& tmp) {
     static unsigned cnt[1024]; memset(cnt, 0, sizeof cnt); unsigned mx = 0;
     for (size_t i = 0; i < n; ++i) { if (s[i] > 1023) throw std::runtime_error("symbol > 1023"); cnt[s[i]]++; }
     for (unsigned v = 0; v < 1024; ++v) if (cnt[v]) mx = v;
-    if (cnt[s[0]] == n) { o.u8(1); o.var(s[0]); return; }
+    double ent = 0; if (g_stat) for (unsigned v = 0; v <= mx; ++v) if (cnt[v]) ent -= cnt[v] * log2((double)cnt[v] / n);
+    size_t o0 = o.b.size();
+    if (cnt[s[0]] == n) { o.u8(1); o.var(s[0]); if (g_stat) g_stat(g_sp, g_sl, g_sb, n, o.b.size() - o0, 0, 0); return; }
     tmp.resize(n * 2 + 4096); size_t c = fse4_enc(tmp.data(), tmp.size(), s, n, mx, cnt);
-    if (!c || c >= n * 2) { o.u8(0); o.raw(s, n * 2); return; }
+    if (!c || c >= n * 2) { o.u8(0); o.raw(s, n * 2); if (g_stat) g_stat(g_sp, g_sl, g_sb, n, o.b.size() - o0, 0, ent); return; }
     o.u8(6); o.var(c); o.raw(tmp.data(), c);
+    if (g_stat) { short nm[1024]; unsigned m2 = 1023, tl; size_t h = FSE_readNCount(nm, &m2, &tl, tmp.data(), c); g_stat(g_sp, g_sl, g_sb, n, o.b.size() - o0, h, ent); }
 }
 static void get_stream(In& in, uint16_t* dst, size_t n) {
     uint8_t mode = in.u8();
@@ -86,6 +92,9 @@ static std::vector<BandIP> bands_ip(const Ctx& c) {
     return v;
 }
 static inline int16_t* brow(int16_t* P, int W, const BandIP& b, int y) { return P + ((size_t)(b.r0 + b.rs * y) << b.l) * W + b.x0; }
+// MERGEN: the three detail bands of a level share one stream when a band has fewer than MERGEN coefficients (0 = off)
+static int g_merge = getenv("MERGEN") ? atoi(getenv("MERGEN")) : 0;
+static inline bool merged(const std::vector<BandIP>& bs, size_t bi) { if (!bi || !g_merge) return false; const BandIP& f = bs[bi - (bi - 1) % 3]; return (size_t)f.w * f.h < (size_t)g_merge; }
 static inline uint16_t zz16(int16_t v) { return uint16_t((v << 1) ^ (v >> 15)); }
 static inline int16_t unzz16(uint16_t z) { return int16_t((z >> 1) ^ -(z & 1)); }
 
@@ -95,11 +104,13 @@ static std::vector<uint8_t> enc_ip(const uint8_t* rgb, int W, int H, double& txf
     for (auto& P : p) for (int l = 0; l < c.L; l++) xf16::fwd2_ip(P.data(), (size_t)W << l, c.lw[l], c.lh[l], wk);
     txf = now() - t0; t0 = now();
     Out o; o.raw(&W, 4); o.raw(&H, 4); std::vector<uint16_t> s(N); std::vector<uint8_t> t; auto bs = bands_ip(c);
-    for (auto& P : p) for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; size_t k = 0;
+    for (size_t pi = 0; pi < 3; pi++) { auto& P = p[pi]; size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; const bool mg = merged(bs, bi);
+        if (!mg || (bi - 1) % 3 == 0) k = 0;
+        g_sp = int(pi); g_sl = bi == 0 ? c.L : b.l + 1; g_sb = bi == 0 ? 0 : int((bi - 1) % 3) + 1;
         if (bi == 0) { for (int y = 0; y < b.h; y++) { const int16_t* r = brow(P.data(), W, b, y); const int16_t* u = y ? brow(P.data(), W, b, y - 1) : nullptr;
                 for (int x = 0; x < b.w; x++) { int a = x ? r[x - 1] : (u ? u[x] : 0), bb = u ? u[x] : a, cc = (x && u) ? u[x - 1] : bb; s[k++] = (uint16_t)zz(r[x] - med3(a, bb, cc)); } } }
         else for (int y = 0; y < b.h; y++) { const int16_t* r = brow(P.data(), W, b, y); uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) d[x] = zz16(r[x]); k += b.w; }
-        put_stream(o, s.data(), k, t); }
+        if (!mg || (bi - 1) % 3 == 2) put_stream(o, s.data(), k, t); } }
     tent = now() - t0; return o.b;
 }
 static double g_tf = 0;
@@ -107,11 +118,12 @@ static std::vector<uint8_t> dec_ip(const std::vector<uint8_t>& buf, double& txf,
     In in{buf.data(), buf.data() + buf.size()}; int W, H; memcpy(&W, in.take(4), 4); memcpy(&H, in.take(4), 4);
     Ctx c = levels(W, H); size_t N = (size_t)W * H; std::vector<std::vector<int16_t>> p(3, std::vector<int16_t>(N)); xf16::Work wk;
     double t0 = now(); std::vector<uint16_t> s(N); auto bs = bands_ip(c); g_tf = 0;
-    for (auto& P : p) for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; size_t n = (size_t)b.w * b.h;
-        double tf = now(); get_stream(in, s.data(), n); g_tf += now() - tf; size_t k = 0;
+    for (auto& P : p) { size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; size_t n = (size_t)b.w * b.h; const bool mg = merged(bs, bi);
+        if (!mg || (bi - 1) % 3 == 0) { if (mg) n += (size_t)bs[bi + 1].w * bs[bi + 1].h + (size_t)bs[bi + 2].w * bs[bi + 2].h;
+            double tf = now(); get_stream(in, s.data(), n); g_tf += now() - tf; k = 0; }
         if (bi == 0) { for (int y = 0; y < b.h; y++) { int16_t* r = brow(P.data(), W, b, y); const int16_t* u = y ? brow(P.data(), W, b, y - 1) : nullptr;
                 for (int x = 0; x < b.w; x++) { int a = x ? r[x - 1] : (u ? u[x] : 0), bb = u ? u[x] : a, cc = (x && u) ? u[x - 1] : bb; r[x] = int16_t(unzz(s[k++]) + med3(a, bb, cc)); } } }
-        else for (int y = 0; y < b.h; y++) { int16_t* r = brow(P.data(), W, b, y); const uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) r[x] = unzz16(d[x]); k += b.w; } }
+        else for (int y = 0; y < b.h; y++) { int16_t* r = brow(P.data(), W, b, y); const uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) r[x] = unzz16(d[x]); k += b.w; } } }
     tent = now() - t0; t0 = now();
     for (auto& P : p) for (int l = c.L - 1; l >= 0; l--) xf16::inv2_ip(P.data(), (size_t)W << l, c.lw[l], c.lh[l], wk);
     std::vector<uint8_t> rgb(N * 3); xf16::irct(p[0].data(), p[1].data(), p[2].data(), N, rgb.data());
