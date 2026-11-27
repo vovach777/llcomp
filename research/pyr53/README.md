@@ -16,7 +16,8 @@ stage beat JPEG 2000 lossless on size, and how slow is a plain first version?
 - Tables: 4 sets × 16 (Y details, Y LL, chroma details, chroma LL), shared by all levels and orientations.
   Symbol = min(zigzag, 15), 15 = escape, tail Rice with k per table (best k from the tail histogram).
 - Entropy: static rANS, 12-bit frequencies, byte renormalisation, one stream; tails in a separate bit stream.
-- Header: 2 bytes per frequency, uncompressed (~1.6–1.9 KB per image; not optimised yet).
+- Header: tables packed as in PALIC1 (flag "is zero", value in bit_width(what is left of 4096) bits, last symbol
+  takes the remainder), 4-bit Rice k: ~0.9–1.1 KB for 64 tables (was 1.6–1.9 KB with raw 16-bit frequencies).
 
 Round trip is checked byte-exact for every image (ok=1).
 
@@ -28,7 +29,7 @@ Round trip is checked byte-exact for every image (ok=1).
 | clem-onojeghuo-33741 L (water) | 1024×1365 | 9.938 | 10.100 | −1.6% | 14.2 / 13.7 | 2.5 |
 | veeterzy-82537 (strawberry) | 2048×1366 | 11.018 | 11.296 | −2.5% | 12.4 / 12.7 | 2.3 |
 | felix-russell-saw-140699 (tattoo man) | 1750×1166 | 9.403 | 9.624 | −2.3% | 16.1 / 14.1 | 2.8 |
-| tattoo crop | 193×195 | 14.017 | 13.697 | +2.3% (header 1590 B = 2.4%) | | |
+| tattoo crop | 193×195 | 13.864 | 13.697 | +1.2% (header 868 B = 1.3%) | | |
 
 Pillow saves JPEG 2000 with `mct=0` by default (no colour transform); without `mct=1` J2K is 9–30% larger, which
 would make any comparison look far too good. `j2k_ref.py` sets it.
@@ -37,7 +38,7 @@ Time split: context + entropy ≈ 85–90%, transform ≈ 10% (scalar code, noth
 
 ## Next
 
-- Header: compress the tables (only the small crop loses to J2K, all of it is header).
+- Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.
 - Contexts: add sign / bias handling and per-level scale; try prediction of HH from neighbours (the predict-only
   pyramid study showed −1…−3% vs MED with richer contexts).
 - Speed: interleaved rANS states, row-parallel detail decoding (context uses left neighbour now — drop it or keep).

@@ -91,6 +91,22 @@ static void rice_put(BitW&w,uint32_t v,int k){ uint32_t q=v>>k; if(q<20){ w.put(
 // q ones followed by a zero: put((1<<q)-1, q+1) writes q ones and one zero (LSB first)
 static uint32_t rice_get(BitR&r,int k){ uint32_t q=0; while(r.get(1)) q++; if(q>=20){ return r.get(16);} return (q<<k)|(k?r.get(k):0); }
 
+
+// PALIC1 histogram packing: frequencies add up to 2^12; each one is a 1-bit flag "is zero", then, if non-zero,
+// the value in just enough bits to hold what is left; the list stops when nothing is left, the last symbol takes
+// the remainder and is never sent.
+static inline int bitw(uint32_t v){ int n=0; while(v>>n) n++; return n; }
+static void put_hist(BitW&w,const Table&T){
+    uint32_t left=PT;
+    for(int i=0;i<15 && left;i++){ uint32_t f=T.f[i]; w.put(f==0,1); if(f) w.put(f,bitw(left)); left-=f; }
+}
+static void get_hist(BitR&r,Table&T){
+    uint32_t left=PT; T.c[0]=0;
+    for(int i=0;i<15;i++){ uint32_t f=0; if(left && !r.get(1)) f=r.get(bitw(left)); T.f[i]=f; T.c[i+1]=T.c[i]+f; left-=f; }
+    T.f[15]=left; T.c[16]=PT;
+    for(int i=0;i<16;i++) for(uint32_t j=T.c[i];j<T.c[i+1];j++) T.sym_of[j]=i;
+}
+
 // ---------------------------------------------------------------- codec
 struct Sym{ uint8_t g,s; };
 static const int NG=16;   // tables per set
@@ -155,12 +171,13 @@ static Stream encode(std::vector<Plane>&pl,int W,int H,double&t_xf,double&t_ent)
     // tables + Rice k per table (best by tail histogram)
     static Table T[4*NG]; Stream st;
     auto put16=[&](uint16_t v){ st.hdr.push_back(v&255); st.hdr.push_back(v>>8); };
-    st.hdr.resize(8); memcpy(&st.hdr[0],&W,4); memcpy(&st.hdr[4],&H,4);
+    st.hdr.resize(8); memcpy(&st.hdr[0],&W,4); memcpy(&st.hdr[4],&H,4); BitW hb;
     for(int s=0;s<4;s++) for(int g=0;g<NG;g++){
         uint64_t n=0; for(int i=0;i<16;i++) n+=hist[s][g][i];
         int bk=0; if(!tailv[s][g].empty()){ uint64_t best=~0ull; for(int k=0;k<12;k++){ uint64_t b=0; for(uint32_t v:tailv[s][g]) b+= (v>>k)<20? (v>>k)+1+k : 37; if(b<best){best=b;bk=k;} } }
         build(T[s*NG+g],hist[s][g],bk);
-        st.hdr.push_back(n?1:0); if(n){ for(int i=0;i<16;i++) put16(T[s*NG+g].f[i]); st.hdr.push_back(bk);} }
+        hb.put(n?1:0,1); if(n){ put_hist(hb,T[s*NG+g]); hb.put(bk,4);} }
+    hb.flush(); st.hdr.insert(st.hdr.end(),hb.b.begin(),hb.b.end());
     // tails in coding order (bit stream, forward)
     BitW bw; size_t ti=0;
     for(auto&sy:syms) if(sy.s==15) rice_put(bw,tails[ti++],T[sy.g].k);
@@ -179,9 +196,9 @@ static std::vector<Plane> decode(const Stream&st,double&t_xf,double&t_ent){
     int W,H; memcpy(&W,&st.hdr[0],4); memcpy(&H,&st.hdr[4],4); Ctx c=levels(W,H);
     double t0=now();
     static Table T[4*NG]; size_t hp=8;
-    for(int s=0;s<4*NG;s++){ int present=st.hdr[hp++]; uint64_t h[16]={}; uint8_t k=0;
-        if(present){ uint16_t f[16]; for(int i=0;i<16;i++){ f[i]=st.hdr[hp]|(st.hdr[hp+1]<<8); hp+=2; } k=st.hdr[hp++];
-            T[s].c[0]=0; for(int i=0;i<16;i++){ T[s].f[i]=f[i]; T[s].c[i+1]=T[s].c[i]+f[i]; } for(int i=0;i<16;i++) for(uint32_t j=T[s].c[i];j<T[s].c[i+1];j++) T[s].sym_of[j]=i; T[s].k=k; }
+    BitR hr{st.hdr.data()+hp,st.hdr.size()-hp};
+    for(int s=0;s<4*NG;s++){ int present=hr.get(1); uint64_t h[16]={};
+        if(present){ get_hist(hr,T[s]); T[s].k=hr.get(4); }
         else build(T[s],h,0); }
     BitR br{st.bits.data(),st.bits.size()};
     const uint8_t*p=st.rans.data(); uint32_t x; memcpy(&x,p,4); p+=4;
