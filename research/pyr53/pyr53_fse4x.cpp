@@ -102,6 +102,52 @@ static inline int medf(int a, int b, int c) { return std::max(std::min(a, b), st
 static inline uint16_t zz16(int16_t v) { return uint16_t((v << 1) ^ (v >> 15)); }
 static inline int16_t unzz16(uint16_t z) { return int16_t((z >> 1) ^ -(z & 1)); }
 
+// ---- RICE=n: detail bands of level >= n (1 = finest) coded by plain Rice, no table. k = bit_length(activity) + offset,
+// activity = (4|parent| + 2|up| + |up-left| + |up-right| + 4) >> 3 (parent = same orientation one level coarser at
+// (x/2, y/2); the coarsest detail level has no parent: (6|up| + |up-left| + |up-right| + 4) >> 3). Rows depend only on the
+// row above, never on the left neighbour. Best offset per band (-4..3) in the stream header. Unary part capped at 24
+// (escape: 24 zeros + 16 raw bits). Stream mode 7: u8 offset + 4, var size, LSB-first bits.
+static int g_rice = getenv("RICE") ? atoi(getenv("RICE")) : 0;
+static inline int blen(unsigned v) { return v ? 32 - __builtin_clz(v) : 0; }
+static inline int iabs16(int v) { return v < 0 ? -v : v; }
+static void act_row(const int16_t* up, const int16_t* par, int w, int pw, uint8_t* kc) {
+    for (int x = 0; x < w; x++) {
+        int u = 0, ul = 0, ur = 0; if (up) { u = iabs16(up[x]); ul = x ? iabs16(up[x - 1]) : u; ur = x + 1 < w ? iabs16(up[x + 1]) : u; }
+        int a = par ? (4 * iabs16(par[std::min(x >> 1, pw - 1)]) + 2 * u + ul + ur + 4) >> 3 : (6 * u + ul + ur + 4) >> 3;
+        kc[x] = uint8_t(blen(unsigned(a))); }
+}
+struct BW { std::vector<uint8_t>& o; uint64_t acc = 0; int n = 0;
+    void put(uint32_t v, int bits) { acc |= uint64_t(v) << n; n += bits; while (n >= 8) { o.push_back(uint8_t(acc)); acc >>= 8; n -= 8; } }
+    void flush() { if (n) o.push_back(uint8_t(acc)); acc = 0; n = 0; } };
+static inline int rice_cost(unsigned z, int k) { unsigned q = z >> k; return q < 24 ? int(q) + 1 + k : 40; }
+static inline void rice_put(BW& bw, unsigned z, int k) { unsigned q = z >> k; if (q < 24) { bw.put(1u << q, int(q) + 1); if (k) bw.put(z & ((1u << k) - 1), k); } else { bw.put(0, 24); bw.put(z, 16); } }
+struct BR { const uint8_t* p; const uint8_t* e; uint64_t acc = 0; int n = 0;
+    inline void fill() { while (n <= 56) { acc |= uint64_t(p < e ? *p++ : 0) << n; n += 8; } }
+    inline unsigned get(int bits) { unsigned v = unsigned(acc & ((1ull << bits) - 1)); acc >>= bits; n -= bits; return v; }
+    inline unsigned rice(int k) { fill(); int q = acc ? __builtin_ctzll(acc) : 64;
+        if (q < 24) { acc >>= q + 1; n -= q + 1; return (unsigned(q) << k) | (k ? get(k) : 0); } acc >>= 24; n -= 24; return get(16); } };
+static inline bool rice_band(const BandIP& b, size_t bi) { return g_rice && bi > 0 && b.l + 1 >= g_rice; }
+static void enc_rice(Out& o, const int16_t* P, int W, const std::vector<BandIP>& bs, size_t bi, std::vector<uint8_t>& kc, std::vector<uint8_t>& t) {
+    const BandIP& b = bs[bi]; const BandIP* pb = bi >= 4 ? &bs[bi - 3] : nullptr; size_t n = (size_t)b.w * b.h; kc.resize(n);
+    long long cost[8] = {0};
+    for (int y = 0; y < b.h; y++) { const int16_t* r = brow((int16_t*)P, W, b, y); uint8_t* kr = kc.data() + (size_t)y * b.w;
+        act_row(y ? brow((int16_t*)P, W, b, y - 1) : nullptr, pb ? brow((int16_t*)P, W, *pb, std::min(y >> 1, pb->h - 1)) : nullptr, b.w, pb ? pb->w : 0, kr);
+        for (int x = 0; x < b.w; x++) { unsigned z = zz16(r[x]); for (int oo = 0; oo < 8; oo++) cost[oo] += rice_cost(z, std::clamp(kr[x] + oo - 4, 0, 15)); } }
+    int bo = 0; for (int oo = 1; oo < 8; oo++) if (cost[oo] < cost[bo]) bo = oo;
+    t.clear(); BW bw{t};
+    for (int y = 0; y < b.h; y++) { const int16_t* r = brow((int16_t*)P, W, b, y); const uint8_t* kr = kc.data() + (size_t)y * b.w;
+        for (int x = 0; x < b.w; x++) rice_put(bw, zz16(r[x]), std::clamp(kr[x] + bo - 4, 0, 15)); }
+    bw.flush(); size_t o0 = o.b.size(); o.u8(7); o.u8(uint8_t(bo)); o.var(t.size()); o.raw(t.data(), t.size());
+    if (g_stat) g_stat(g_sp, g_sl, g_sb, n, o.b.size() - o0, 0, 0);
+}
+static void dec_rice(In& in, int16_t* P, int W, const std::vector<BandIP>& bs, size_t bi, std::vector<uint8_t>& kc) {
+    const BandIP& b = bs[bi]; const BandIP* pb = bi >= 4 ? &bs[bi - 3] : nullptr;
+    if (in.u8() != 7) throw std::runtime_error("rice mode"); int off = int(in.u8()) - 4; size_t len = in.var(); BR br{in.take(len), nullptr}; br.e = br.p + len;
+    kc.resize(b.w);
+    for (int y = 0; y < b.h; y++) { int16_t* r = brow(P, W, b, y);
+        act_row(y ? brow(P, W, b, y - 1) : nullptr, pb ? brow(P, W, *pb, std::min(y >> 1, pb->h - 1)) : nullptr, b.w, pb ? pb->w : 0, kc.data());
+        for (int x = 0; x < b.w; x++) r[x] = unzz16(uint16_t(br.rice(std::clamp(kc[x] + off, 0, 15)))); }
+}
 // ---- coding of three transformed planes (row stride = W) into / out of a byte stream; no allocation inside
 static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<uint16_t>& s, std::vector<uint8_t>& t) {
     Ctx c = levels(W, H); auto bs = bands_ip(c); if (s.size() < (size_t)W * H) s.resize((size_t)W * H);
@@ -112,6 +158,7 @@ static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<ui
                 if (!y) { d[0] = zz16(r[0]); for (int x = 1; x < b.w; x++) d[x] = zz16(int16_t(r[x] - r[x - 1])); continue; }
                 const int16_t* u = brow(P, W, b, y - 1); d[0] = zz16(int16_t(r[0] - u[0]));
                 for (int x = 1; x < b.w; x++) d[x] = zz16(int16_t(r[x] - medf(r[x - 1], u[x], u[x - 1]))); } }
+        else if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; enc_rice(o, P, W, bs, bi, kc, t); continue; }
         else for (int y = 0; y < b.h; y++) { const int16_t* r = brow(P, W, b, y); uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) d[x] = zz16(r[x]); k += b.w; }
         if (!mg || (bi - 1) % 3 == 2) put_stream(o, s.data(), k, t); } }
 }
@@ -119,6 +166,7 @@ static double g_tf = 0;
 static void dec_planes(In& in, int16_t* const p[3], int W, int H, std::vector<uint16_t>& s) {
     Ctx c = levels(W, H); auto bs = bands_ip(c); if (s.size() < (size_t)W * H) s.resize((size_t)W * H);
     for (int pi = 0; pi < 3; pi++) { int16_t* P = p[pi]; size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; size_t n = (size_t)b.w * b.h; const bool mg = merged(bs, bi);
+        if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; double tf = now(); dec_rice(in, P, W, bs, bi, kc); g_tf += now() - tf; continue; }
         if (!mg || (bi - 1) % 3 == 0) { if (mg) n += (size_t)bs[bi + 1].w * bs[bi + 1].h + (size_t)bs[bi + 2].w * bs[bi + 2].h;
             double tf = now(); get_stream(in, s.data(), n); g_tf += now() - tf; k = 0; }
         if (bi == 0) { for (int y = 0; y < b.h; y++) { int16_t* r = brow(P, W, b, y); const uint16_t* d = s.data() + k; k += b.w;

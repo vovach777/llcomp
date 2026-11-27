@@ -58,8 +58,9 @@ static std::vector<uint8_t> enc_t2(const uint8_t* rgb, int W, int H, double& txf
     double t0 = now(); xf16::rct(rgb, N, p[0].data(), p[1].data(), p[2].data());
     for (auto& P : p) for (int l = 0; l < c.L; l++) xf16::fwd2_ip(P.data(), (size_t)W << l, c.lw[l], c.lh[l], wk);
     txf = now() - t0; t0 = now();
-    Out o; o.var(W); o.var(H); o.var(g_mode); o.var(g_ts); o.var(g_minr); std::vector<uint16_t> s(N); std::vector<uint8_t> t; auto bs = bands_ip(c);
+    Out o; o.var(W); o.var(H); o.var(g_mode); o.var(g_ts); o.var(g_minr); o.var(g_rice); std::vector<uint16_t> s(N); std::vector<uint8_t> t; auto bs = bands_ip(c);
     for (auto& P : p) for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi];
+        if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; enc_rice(o, P.data(), W, bs, bi, kc, t); continue; }
         regions(c, b, bi, [&](int x0, int y0, int w, int h) { size_t k = 0;
             for (int y = y0; y < y0 + h; y++) { const int16_t* r = brow(P.data(), W, b, y);
                 if (bi == 0) { const int16_t* u = y ? brow(P.data(), W, b, y - 1) : nullptr;
@@ -69,10 +70,11 @@ static std::vector<uint8_t> enc_t2(const uint8_t* rgb, int W, int H, double& txf
     tent = now() - t0; return o.b;
 }
 static std::vector<uint8_t> dec_t2(const std::vector<uint8_t>& buf, double& txf, double& tent) {
-    In in{buf.data(), buf.data() + buf.size()}; int W = int(in.var()), H = int(in.var()); g_mode = int(in.var()); g_ts = int(in.var()); g_minr = int(in.var());
+    In in{buf.data(), buf.data() + buf.size()}; int W = int(in.var()), H = int(in.var()); g_mode = int(in.var()); g_ts = int(in.var()); g_minr = int(in.var()); g_rice = int(in.var());
     Ctx c = levels(W, H); size_t N = (size_t)W * H; std::vector<std::vector<int16_t>> p(3, std::vector<int16_t>(N)); xf16::Work wk;
     double t0 = now(); std::vector<uint16_t> s(N); auto bs = bands_ip(c); g_tf = 0;
     for (auto& P : p) for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi];
+        if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; double tf = now(); dec_rice(in, P.data(), W, bs, bi, kc); g_tf += now() - tf; continue; }
         regions(c, b, bi, [&](int x0, int y0, int w, int h) { double tf = now(); get_stream(in, s.data(), (size_t)w * h); g_tf += now() - tf; size_t k = 0;
             for (int y = y0; y < y0 + h; y++) { int16_t* r = brow(P.data(), W, b, y);
                 if (bi == 0) { const int16_t* u = y ? brow(P.data(), W, b, y - 1) : nullptr;

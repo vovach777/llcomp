@@ -215,6 +215,20 @@ Totals: parent only +6.6% (all levels), +7.1% on levels ≥ 3. Parent + row abov
 levels ≥ 2 −0.76%, levels ≥ 3 −0.86% vs a table per band, with no tables at all. Rice loses on chroma level 1
 (2.5 bits/sym, many zeros: a unary bit costs too much there).
 
+Hybrid in the codec (RICE=n: detail levels ≥ n by Rice with k from parent + row above, the rest FSE4), CLIC valid
+41 images, total vs J2K, all byte-exact:
+
+| | FSE only | RICE=2 | RICE=3 |
+|---|---|---|---|
+| whole image | +6.90% | +6.26% | +6.62% |
+| independent 256 tiles, LL 64 (2 levels: level 2 has no parent) | +3.16% | +4.08% | |
+| independent 288 tiles | +3.34% | +3.75% | |
+| MODE=3, 64×64 tiles inside the subbands for FSE | +2.73% | +2.77% | **+2.48%** |
+| MODE=3, 96 / 128 | +2.96% / +3.09% | +2.93% / +2.99% | |
+
+Speed (6 images, first naive Rice: scalar activity per coefficient, refill per symbol): whole image dec 136 → 80 MP/s
+with RICE=2; MODE=3 64: 96 → 92 MP/s with RICE=3 (enc 88 → 69).
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.
