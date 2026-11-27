@@ -90,6 +90,7 @@ static St g_st[8][4][2];
 static void stat_cb(int p, int l, int b, size_t n, size_t bytes, size_t hdr, double ent) { St& s = g_st[l][b][p > 0]; s.n += n; s.bytes += bytes; s.hdr += hdr; s.ent += ent; s.streams += 1; }
 int main(int argc, char** argv) {
     double tr = 0, to = 0; int reps = envi("REPS", 3); if (envi("STAT", 0)) { g_stat = stat_cb; reps = 1; }
+    if (getenv("HIST")) { g_hist = fopen(getenv("HIST"), "wb"); reps = 1; }
     for (int a = 1; a < argc; a++) {
         FILE* fp = fopen(argv[a], "rb"); int W, H, mx; if (!fp || fscanf(fp, "P6 %d %d %d", &W, &H, &mx) != 3) continue; fgetc(fp);
         std::vector<uint8_t> rgb((size_t)W * H * 3); if (fread(rgb.data(), 1, rgb.size(), fp) != rgb.size()) return 1; fclose(fp);

@@ -188,6 +188,17 @@ median(a, b, a+b−c) with separate first row / column: rest of the entropy stag
 per tile (now one set of buffers per image, RCT / inverse RCT straight from / into the image, streams read in
 place) made no measurable difference. MED-only tiles decode at 57 MP/s: the serial MED chain is ~4.6 ns per sample.
 
+## How different are the levels' histograms (`hist_levels.py`, whole image, full decomposition, 12 CLIC images)
+
+Cost of coding level l with the table of level m, % over its own order-0 entropy (Y HH; other bands alike):
+neighbouring levels 1.7–6% (1↔2 is the biggest step: Y 2–6%, chroma 5–16%), two levels apart 5–12%, 1↔5 22–50%.
+Level 1 is ~70% of the bits, level 2 ~22%, levels 3–5 together ~8%. Mean |e| of Y HH by level: 3.1, 7.8, 11.4, 14.7, 17.3.
+
+Sharing schemes, entropy loss of the detail bands vs one table per band (44 tables per image):
+levels ≥ 3 share per orientation +0.03% (27 tables), levels ≥ 2 share +0.20% (18), HL+LH+HH per level +0.60% (15),
+HL+LH+HH and levels ≥ 3 together +0.62% (9), HL+LH+HH and levels ≥ 2 +0.77% (6), one table per orientation +1.86% (9),
+one detail table per plane +2.26% (3), U and V share +0.37%.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.

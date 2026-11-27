@@ -61,11 +61,13 @@ static void fse4_dec(uint16_t* out, size_t n, const uint8_t* src, size_t c) {
 // optional per-stream statistics (set g_stat): plane, level, band (0 LL, 1 HL, 2 LH, 3 HH), symbols, bytes, NCount header, order-0 entropy bits
 static int g_sp = 0, g_sl = 0, g_sb = 0;
 static void (*g_stat)(int p, int l, int b, size_t n, size_t bytes, size_t hdr, double ent) = nullptr;
+static FILE* g_hist = nullptr;   // HIST=file: per stream "p l b n" + 1024 counts (u32), for the histogram study
 // stream: 1 = constant, 0 = raw u16, 6 = FSE4 (as hlc); alphabet < 1024 (checked)
 static void put_stream(Out& o, const uint16_t* s, size_t n, std::vector<uint8_t>& tmp) {
     static unsigned cnt[1024]; memset(cnt, 0, sizeof cnt); unsigned mx = 0;
     for (size_t i = 0; i < n; ++i) { if (s[i] > 1023) throw std::runtime_error("symbol > 1023"); cnt[s[i]]++; }
     for (unsigned v = 0; v < 1024; ++v) if (cnt[v]) mx = v;
+    if (g_hist) { int32_t hd[4] = {g_sp, g_sl, g_sb, int32_t(n)}; fwrite(hd, 4, 4, g_hist); fwrite(cnt, 4, 1024, g_hist); }
     double ent = 0; if (g_stat) for (unsigned v = 0; v <= mx; ++v) if (cnt[v]) ent -= cnt[v] * log2((double)cnt[v] / n);
     size_t o0 = o.b.size();
     if (cnt[s[0]] == n) { o.u8(1); o.var(s[0]); if (g_stat) g_stat(g_sp, g_sl, g_sb, n, o.b.size() - o0, 0, 0); return; }
