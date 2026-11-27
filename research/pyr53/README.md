@@ -61,6 +61,30 @@ tableLog ≤ 12, full zigzag alphabet < 1024, no escape). bpp, 1 thread, 2 share
   table switch per symbol are what costs now; the inverse transform is ~30% of the base decode.
 - A hand-written tANS that was here first is removed: FSE comes from plt2 (third_party/fse + FSE4).
 
+## Fast transform (`xf16.h`, `xf16_bench.cpp`)
+
+RCT + all 5/3 levels, forward and inverse, 1 thread, best of 9 (sandbox Xeon 2.1 GHz, AVX2):
+
+| | int32 reference (`fwd2`/`inv2`) | int16 AVX2, Mallat layout | **int16 AVX2, in-place layout** |
+|---|---|---|---|
+| boards 1024×1361 | 140 / 127 MP/s | 372 / 406 | **533 / 555** |
+| water 1024×1365 | 147 / 128 | 414 / 426 | **527 / 573** |
+| strawberry 2048×1366 | 140 / 141 | 383 / 384 | **526 / 551** |
+| tattoo man 1750×1166 | 140 / 134 | 404 / 403 | **573 / 590** |
+
+(forward / inverse; ×3 for MB/s of RGB input: the in-place version runs at ~1.6–1.8 GB/s.)
+
+- int16 planes (values stay within int16), rows split into even/odd with shifts + `packs` + `permute4x64`, merged
+  back with `unpack` + `permute2x128`; lifting on the split halves with unaligned loads; edges out of the loops;
+  predict / update write straight into the row (no copies).
+- Vertical step on whole rows. In-place layout: even/odd rows are lifted where they are, nothing is moved; level l
+  works on rows y·2^l (row stride W << l), every row is [L | H]. `mallat_row()` maps a Mallat coefficient to its
+  physical row; values are checked bit-exact against the int32 reference, round trip byte-exact.
+- RCT: scalar loop is already auto-vectorised (0.6 ms per 1.4 MP); plt2/hlc `rct_row` / `irct_row`
+  (`-DXF16_HLC_RCT -I plt2`) is the same forward, slightly faster inverse.
+- Not done yet: threads (rows of the horizontal step and column strips of the vertical step are independent),
+  plugging xf16 into the coder (the coder still uses int32 Mallat planes).
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.
