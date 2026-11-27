@@ -132,6 +132,18 @@ RCT + all 5/3 levels, forward and inverse, 1 thread, best of 9 (sandbox Xeon 2.1
   per plane mixes flat and busy regions, which is exactly what the contexts separate.
 - Context: from −3.8% (schicka) to +0.6% (alejandro-escamilla, the only loss); per-image mean −1.97%.
 
+## Base on 288×288 tiles (`pyr53_tiles.cpp`), CLIC valid 41 images
+
+| | total bytes | vs J2K | better than J2K | vita-vilcina |
+|---|---|---|---|---|
+| base, whole image | 107 477 866 | +6.90% | 3 / 41 | +20.6% |
+| MODE=1: independent 288 tiles (own pyramid, 3 levels, FSE4 per subband plane per tile) | 103 894 189 | +3.34% | 5 / 41 | +16.6% |
+| MODE=2: whole-image pyramid, FSE4 per (tile region, subband, plane); levels with region < 32 one stream | 103 726 857 | +3.17% | 5 / 41 | +16.7% |
+
+Tile size, MODE=1, total: 576 → 9.179 bpp, 288 → 9.088, 144 → 9.120, 96 → 9.137. TS=64 gives 9.016, but that is
+no wavelet at all (levels() stops at once): MED + FSE4 per 64×64 tile beats every pyramid base here
+(vita-vilcina 8.078 vs 8.694 bpp with the pyramid). Round trip byte-exact everywhere.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.

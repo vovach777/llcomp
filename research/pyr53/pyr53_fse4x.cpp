@@ -117,6 +117,7 @@ static std::vector<uint8_t> dec_ip(const std::vector<uint8_t>& buf, double& txf,
     std::vector<uint8_t> rgb(N * 3); xf16::irct(p[0].data(), p[1].data(), p[2].data(), N, rgb.data());
     txf = now() - t0; return rgb;
 }
+#ifndef PYR53X_NO_MAIN
 int main(int argc, char** argv) {
     double tr = 0, to = 0;
     for (int a = 1; a < argc; a++) {
@@ -132,3 +133,4 @@ int main(int argc, char** argv) {
     }
     if (argc > 2) printf("TOTAL %.0f -> %.0f bytes, %.3f bpp\n", tr, to, 8 * to / (tr / 3));
 }
+#endif
