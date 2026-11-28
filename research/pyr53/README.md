@@ -288,6 +288,18 @@ Tried and dropped (AVX2 build, 6 images, dec entropy stage, base 67 ms, context 
 once per two child rows 97.3 ms, no measurable gain. For one thread the switch-table FSE4 is at its ceiling: the rest
 is the class rows (~15 ms) and the table switch per symbol (~15 ms).
 
+## CLIC 2020 professional train, all 585 images (corpus from clic-palic2, decoded with palic-2), CTX=6
+
+| | total bytes | bpp | vs J2K | better than J2K |
+|---|---|---|---|---|
+| J2K (OpenJPEG via Pillow, RCT, 6 res.) | 1 472 372 451 | 8.636 | | |
+| base, FSE4 per subband plane | 1 582 572 616 | 9.282 | +7.48% | |
+| **context, CTX=6, table switch inside FSE4** | **1 467 051 135** | **8.605** | **−0.36%** | 345 / 585 |
+
+Per image: mean −0.19%, median −0.29%, from −4.3% (maria-victoria-heredia-reyes-20882) to +16.0%
+(sergio-rola-38758: a façade of fine horizontal ribs; next worst alexander-shustov-63 +5.6%, vadim-sherbakov-68
++5.1%). All 585 byte-exact. Files: clictrain_{ctx6,base,j2k}.txt.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.
