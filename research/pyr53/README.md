@@ -276,6 +276,13 @@ CTXJ=1: a detail band of Y, U, V in one bitstream (hlc mode 7: Y_i U_i V_i, 4 st
 default. The decoder is not limited by the state chains but by the single bit reader (every read advances one
 bitsConsumed) and the instructions per symbol (class byte, table pointer, entry, shift, store).
 
+Where the context decoder waits (AVX2 build, 6 images, entropy stage of the decoder; base without contexts 66 ms):
+switch-table decoder 132 ms; timing probes with wrong output: no bit reads 114–118 ms, one class for every symbol
+113–117 ms. The symbol loop is not stalled on the shared bit counter (a 2-deep tree for the 4 bit offsets plus flat
+table indexing was slower, 114 vs 126 MP/s, removed); most of the gap was the class rows, which the compiler had
+vectorised poorly. AVX2 class row (16 coefficients per step in int16, parent widened by unpacklo / hi): AVX2 build
+dec 98 → 119–123 MP/s, enc 81–83 (base 163–169 / 128). Bytes unchanged.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.

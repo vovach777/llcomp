@@ -199,9 +199,44 @@ static void cls_row_512(const int16_t* up, const int16_t* par, int w, int pw, ui
 }
 #define PYR53_CLS512 1
 #endif
+#if defined(__AVX2__) && !defined(PYR53_CLS512)
+#include <immintrin.h>
+// AVX2 class row: 16 coefficients per step in int16. |up| into a padded buffer (edges replicated); |parent| 8 values
+// widened to 16 lanes by unpacklo/hi with itself; class = number of thresholds 2^t (t < nt) reached; packs to bytes.
+static void cls_row_256(const int16_t* up, const int16_t* par, int w, int pw, uint8_t* kc, int nt) {
+    thread_local std::vector<int16_t> au, ap; if ((int)au.size() < w + 50) { au.resize(w + 50); ap.resize(w + 48); }
+    int16_t* Uu = au.data(); int16_t* Pp = ap.data();
+    if (up) { int x = 0; for (; x + 16 <= w; x += 16) _mm256_storeu_si256((__m256i*)(Uu + 1 + x), _mm256_abs_epi16(_mm256_loadu_si256((const __m256i*)(up + x))));
+              for (; x < w; x++) Uu[1 + x] = int16_t(iabs16(up[x])); }
+    else std::memset(Uu, 0, sizeof(int16_t) * (w + 2));
+    Uu[0] = Uu[1]; Uu[w + 1] = Uu[w];
+    if (par) { const int full = std::min(w, 2 * pw); int x = 0;
+        for (; x + 16 <= full && x / 2 + 8 <= pw; x += 16) { __m128i p = _mm_abs_epi16(_mm_loadu_si128((const __m128i*)(par + x / 2)));
+            _mm_storeu_si128((__m128i*)(Pp + x), _mm_unpacklo_epi16(p, p)); _mm_storeu_si128((__m128i*)(Pp + x + 8), _mm_unpackhi_epi16(p, p)); }
+        for (; x < full; x++) Pp[x] = int16_t(iabs16(par[x >> 1]));
+        for (x = full; x < w; x++) Pp[x] = int16_t(iabs16(par[pw - 1])); }
+    const __m256i one = _mm256_set1_epi16(1), four = _mm256_set1_epi16(4); int x = 0;
+    for (; x + 16 <= w; x += 16) {
+        __m256i U = _mm256_loadu_si256((const __m256i*)(Uu + 1 + x)), Ul = _mm256_loadu_si256((const __m256i*)(Uu + x)), Ur = _mm256_loadu_si256((const __m256i*)(Uu + 2 + x)), a;
+        if (par) { __m256i P = _mm256_loadu_si256((const __m256i*)(Pp + x));
+            a = _mm256_add_epi16(_mm256_add_epi16(_mm256_slli_epi16(P, 2), _mm256_slli_epi16(U, 1)), _mm256_add_epi16(_mm256_add_epi16(Ul, Ur), four)); }
+        else a = _mm256_add_epi16(_mm256_add_epi16(_mm256_add_epi16(_mm256_slli_epi16(U, 2), _mm256_slli_epi16(U, 1)), _mm256_add_epi16(Ul, Ur)), four);
+        a = _mm256_srai_epi16(a, 3); __m256i c = _mm256_setzero_si256();
+        for (int t = 0; t < nt; t++) c = _mm256_sub_epi16(c, _mm256_cmpgt_epi16(a, _mm256_set1_epi16(int16_t((1 << t) - 1))));
+        __m128i b = _mm_packus_epi16(_mm256_castsi256_si128(c), _mm256_extracti128_si256(c, 1)); _mm_storeu_si128((__m128i*)(kc + x), b); }
+    const int16_t* U = Uu + 1;
+    for (; x < w; x++) { int a = par ? (4 * Pp[x] + 2 * U[x] + U[x - 1] + U[x + 1] + 4) >> 3 : (6 * U[x] + U[x - 1] + U[x + 1] + 4) >> 3;
+        int c = 0; for (int t = 0; t < nt; t++) c += a >= (1 << t); kc[x] = uint8_t(c); }
+    (void)one;
+}
+#define PYR53_CLS256 1
+#endif
 static void cls_row(const int16_t* up, const int16_t* par, int w, int pw, uint8_t* kc) {
 #ifdef PYR53_CLS512
     if (!g_ctxp) return cls_row_512(up, par, w, pw, kc, g_ctx - 1);
+#endif
+#ifdef PYR53_CLS256
+    if (!g_ctxp) return cls_row_256(up, par, w, pw, kc, g_ctx - 1);
 #endif
     switch (g_ctx - 1) {
         case 1: return cls_row_t<1>(up, par, w, pw, kc); case 2: return cls_row_t<2>(up, par, w, pw, kc); case 3: return cls_row_t<3>(up, par, w, pw, kc);
@@ -291,11 +326,11 @@ static void enc_ctxsw_stream(Out& o, const uint16_t* s, const uint8_t* c, size_t
     size_t cs = BIT_closeCStream(&bc); if (!cs) throw std::runtime_error("overflow");
     o.u8(8); o.var(h + cs); o.raw(tmp.data(), h + cs);
 }
-struct CtxDec { BIT_DStream_t bd; uint32_t st[4]; const uint32_t* T[16]; size_t i = 0; std::vector<uint32_t> tab; };
+struct CtxDec { BIT_DStream_t bd; uint32_t st[4]; const uint32_t* T[16]; size_t i = 0; std::vector<uint32_t> tab; unsigned tl = 0; };
 static void dec_ctxsw_init(In& in, CtxDec& d, int nc) {
     if (in.u8() != 8) throw std::runtime_error("ctx mode"); size_t len = in.var(); const uint8_t* src = in.take(len); size_t h = 0;
     if (len < 3) throw std::runtime_error("ctx header"); unsigned tl = src[h++]; unsigned present = src[h] | src[h + 1] << 8; h += 2;
-    if (tl < 5 || tl > 13) throw std::runtime_error("ctx tl"); d.tab.resize((size_t)nc << tl);
+    if (tl < 5 || tl > 13) throw std::runtime_error("ctx tl"); d.tab.resize((size_t)nc << tl); d.tl = tl;
     for (int k = 0; k < nc; k++) { d.T[k] = nullptr; if (!(present >> k & 1)) continue; short norm[1024]; unsigned mx = 1023, tk;
         size_t hh = FSE_readNCount(norm, &mx, &tk, src + h, len - h); if (FSE_isError(hh) || tk != tl) throw std::runtime_error("ctx ncount"); h += hh;
         uint32_t* T = &d.tab[(size_t)k << tl]; if (!build_dtable(norm, mx, tl, T)) throw std::runtime_error("ctx spread"); d.T[k] = T; }
@@ -308,9 +343,9 @@ static void dec_ctxsw_init(In& in, CtxDec& d, int nc) {
 // refilled before every 4 symbols (<= 4 * 13 bits read between refills), which does not change the values read.
 static inline void dec_ctxsw_row(CtxDec& d, const uint8_t* kc, int w, int16_t* r) {
     const size_t i0 = d.i; uint32_t L0 = d.st[i0 & 3], L1 = d.st[(i0 + 1) & 3], L2 = d.st[(i0 + 2) & 3], L3 = d.st[(i0 + 3) & 3];
-    BIT_DStream_t bd = d.bd; const uint32_t* const* T = d.T;
+    BIT_DStream_t bd = d.bd; int x = 0;
+    const uint32_t* const* T = d.T;
 #define DEC1(Lk, x) { const uint32_t e = T[kc[x]][Lk]; r[x] = unzz16(uint16_t(e >> 20)); Lk = (e & 0xffff) + uint32_t(BIT_readBits(&bd, (e >> 16) & 15)); }
-    int x = 0;
     for (; x + 4 <= w; x += 4) { BIT_reloadDStream(&bd); DEC1(L0, x) DEC1(L1, x + 1) DEC1(L2, x + 2) DEC1(L3, x + 3) }
     const int t = w - x; if (t) { BIT_reloadDStream(&bd); DEC1(L0, x) if (t > 1) DEC1(L1, x + 1) if (t > 2) DEC1(L2, x + 2) }
 #undef DEC1
