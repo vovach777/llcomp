@@ -300,6 +300,25 @@ Per image: mean −0.19%, median −0.29%, from −4.3% (maria-victoria-heredia-
 (sergio-rola-38758: a façade of fine horizontal ribs; next worst alexander-shustov-63 +5.6%, vadim-sherbakov-68
 +5.1%). All 585 byte-exact. Files: clictrain_{ctx6,base,j2k}.txt.
 
+## Argon: class known before the band (PRECTX), 2026-11-28
+
+Request `argon_brief.md` (v2), answer on Drive (`2026-11-28_argon_wavelet_ctx_v1`), code in `argon_2026-11-28/`
+(`pyr53_tiles_prectx.cpp` + `pyr53_fse4x_prectx.cpp`, build with this folder's pyr53.cpp / xf16.h). Class from own
+parent interpolated inside the 2×2 quad by the child's phase (nearest parent neighbours), the other two orientations'
+parents the same way, already decoded same-level siblings smoothed 3×3, for U / V also |Y| of the same band
+(PRECTX=2); 10 half-octave classes. No row above, no left neighbour: all classes of a band are known before it.
+
+Checked here (same binaries, byte-exact on all):
+
+| | 12 images | CLIC valid 41 | CLIC train 585 |
+|---|---|---|---|
+| CTX=6 (parent + row above) vs J2K | −0.60% | −0.50% | −0.36% |
+| **PRECTX=2, CTX=10** vs J2K | **−2.35%** | **−2.46%** (40 / 41 better) | **−2.30%** (536 / 585 better) |
+
+Worst train image still sergio-rola-38758 (+15.4%): LH along the ribs, values nearly constant along the row
+(r = +0.98); Argon proposes a per-band 1-bit "difference along the edge" mode (v[x] − v[x−1], prefix sum on decode).
+Prototype decodes slowly (nc passes over every row to gather the class streams); a one-pass gather is needed.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.
