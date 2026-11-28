@@ -4,7 +4,7 @@
 
 ## Где мы
 
-Код: `git clone -b q7ctx https://github.com/vovach777/llcomp`, папка `research/pyr53/`, коммит 58f8c61. FSE берётся из `https://github.com/vovach777/plt2`, `third_party/fse`. Самодостаточный архив `pyr53_q7ctx_58f8c61.zip` лежит рядом с этим файлом.
+Код: `git clone -b q7ctx https://github.com/vovach777/llcomp`, папка `research/pyr53/`, бери последний коммит ветки (не раньше b165e7f: там `y_ctx_gain.py`). Кодек не менялся с 58f8c61. FSE берётся из `https://github.com/vovach777/plt2`, `third_party/fse`. Самодостаточный архив `pyr53_q7ctx_58f8c61.zip` лежит рядом с этим файлом.
 
 Твои классы Claude встроил в кодек (`pyr53_fse4x.cpp`):
 - `cls_row_pre`: один проход по строке. AVX2 считает 16 детей за шаг, края строки считает скалярная `pre_elem` с той же арифметикой. Модули ограничены 4095, чтобы всё помещалось в int16.
