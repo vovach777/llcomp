@@ -319,6 +319,22 @@ Worst train image still sergio-rola-38758 (+15.4%): LH along the ribs, values ne
 (r = +0.98); Argon proposes a per-band 1-bit "difference along the edge" mode (v[x] − v[x−1], prefix sum on decode).
 Prototype decodes slowly (nc passes over every row to gather the class streams); a one-pass gather is needed.
 
+PRECTX in the codec (`pyr53_fse4x.cpp`): Argon's classes, one fused pass per row (AVX2 16 children per step + the same
+integers in a scalar element function for edges), coded either with the table switch inside FSE4 (CTXSW=1, one stream
+per band) or as Argon's class streams (CTXSW=0; bytes identical to his prototype). 12 images: CTXSW=1 32 249 407 B
+(−2.52% vs J2K), CTXSW=0 32 307 276 B. Speed, 6 images, 1 thread (enc / dec MP/s):
+
+| | AVX2 build | AVX-512 build |
+|---|---|---|
+| CTX=0 | 125–136 / 169–189 | 121–128 / 166–175 |
+| CTX=6 (row above) | 80–86 / 127–134 | 79–84 / 127–133 |
+| PRECTX=2 CTX=10, table switch | 56–64 / 75–83 | 56–61 / 77–83 |
+| PRECTX=2 CTX=10, class streams | 52–56 / 63–67 | 62–66 / 83–91 |
+
+The class row is the cost: ~190 vector ops per 16 coefficients (15 loads with |v| and clamp, three 3×3 crosses,
+blend, 9 compares), 1.4–1.8 ns per coefficient in isolation; ten class tables of tableLog 12 (160 KB) add L1 misses
+(CTXTL=11: +0.09% size, −10 ms). A mirror of |v| per band (to skip the repeated abs) did not help and was removed.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.

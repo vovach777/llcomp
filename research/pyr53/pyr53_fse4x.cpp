@@ -469,6 +469,125 @@ static void dec_ctxj(In& in, int16_t* const p[3], int W, const std::vector<BandI
         d.bd = bd; i += b.w; }
 }
 struct CtxBuf { std::vector<std::vector<uint16_t>> c; std::vector<uint8_t> kc; std::vector<size_t> pos; };
+// ---- PRECTX=1|2 (Argon, 2026-11-28): the class of a detail coefficient uses only bands decoded before its band, so
+// a whole row's classes are known before the row is decoded and no row depends on the one above.
+//   q0 = own parent, q1, q2 = parents of the other two orientations, each interpolated inside the 2x2 quad toward the
+//        child's side (nearest parent neighbour by the child's parity, horizontally and vertically);
+//   s0, s1 = same-level siblings already decoded (HL before LH before HH), 3x3 cross-smoothed;
+//   ys = (PRECTX=2, U and V only) |Y| of the same band, 3x3 cross-smoothed (Y is decoded before U and V).
+// Activity = power-of-two blend; class = half octaves 0,1,2,3,4-5,6-7,8-11,12-15,16-23,24-31,... capped at nc - 1,
+// nc = CTX on bands >= 16K coefficients, min(CTX, 6) >= 4K, min(CTX, 4) below.
+// Coded with the table switch inside FSE4 (one stream per band, CTXSW=1, default) or as class streams (CTXSW=0,
+// Argon's prototype layout).
+static int g_prectx = getenv("PRECTX") ? atoi(getenv("PRECTX")) : 0;
+static inline int prectx_nc(size_t n) { return n < 4096 ? std::min(g_ctx, 4) : n < 16384 ? std::min(g_ctx, 6) : g_ctx; }
+// One pass per row. All inputs are |coefficient| clamped to 4095 (A4) so every sum fits int16; q / s / ys are then
+// clamped to 2047 before the blend (fixed-weight sums of 16 stay below 32768). Edges and narrow bands go through the
+// scalar element function, the interior through AVX2 (16 children per step); both compute the same integers.
+struct PreRow { const int16_t *pc[3], *pv[3]; int pw[3]; const int16_t *su[2], *sc[2], *sd[2]; int sw[2]; const int16_t *yu, *yc, *yd; int ori, nsib; bool par, usey; };
+static inline int A4(int16_t v) { return std::min(v < 0 ? -int(v) : int(v), 4095); }
+static inline int qpar(const PreRow& r, int k, int x) {   // child-aware quad parent, own (k == 0) or other orientation
+    const int pw = r.pw[k], px = std::min(x >> 1, pw - 1), pxn = std::clamp(px + ((x & 1) ? 1 : -1), 0, pw - 1);
+    const int c = A4(r.pc[k][px]), h = A4(r.pc[k][pxn]), v = A4(r.pv[k][px]);
+    return std::min(k == 0 ? (4 * c + 2 * h + 2 * v + 4) >> 3 : (2 * c + h + v + 2) >> 2, 2047);
+}
+static inline int sm3e(const int16_t* u, const int16_t* c, const int16_t* d, int sw, int x) {   // 3x3 cross, edge = last column
+    if (x >= sw) x = sw - 1;
+    if (x == 0) return std::min((5 * A4(c[0]) + A4(u[0]) + A4(d[0]) + A4(c[sw > 1 ? 1 : 0]) + 4) >> 3, 2047);
+    const int xr = std::min(sw - 1, x + 1);
+    return std::min((4 * A4(c[x]) + A4(u[x]) + A4(d[x]) + A4(c[x - 1]) + A4(c[xr]) + 4) >> 3, 2047);
+}
+static inline int pre_act(int ori, bool par, bool usey, int q0, int q1, int q2, int s0, int s1, int ys) {
+    if (!par) return ori == 1 ? (usey ? (s0 + ys + 1) >> 1 : s0) : ori == 2 ? (usey ? (s0 + s1 + 2 * ys + 2) >> 2 : (s0 + s1 + 1) >> 1) : (usey ? ys : 0);
+    if (!usey) return ori == 0 ? (4 * q0 + 2 * q1 + 2 * q2 + 4) >> 3 : ori == 1 ? (4 * q0 + q1 + q2 + 2 * s0 + 4) >> 3 : (6 * q0 + 2 * q1 + 2 * q2 + 3 * s0 + 3 * s1 + 8) >> 4;
+    return ori == 0 ? (6 * q0 + 2 * q1 + 2 * q2 + 6 * ys + 8) >> 4 : ori == 1 ? (6 * q0 + q1 + q2 + 3 * s0 + 5 * ys + 8) >> 4 : (5 * q0 + q1 + q2 + 2 * s0 + 2 * s1 + 5 * ys + 8) >> 4;
+}
+static const int16_t kPreT[15] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192};   // half octaves
+static inline uint8_t pre_elem(const PreRow& r, int x, int w, int nt) {
+    const int q0 = r.par ? qpar(r, 0, x) : 0, q1 = r.par ? qpar(r, 1, x) : 0, q2 = r.par ? qpar(r, 2, x) : 0;
+    const int s0 = r.nsib >= 1 ? sm3e(r.su[0], r.sc[0], r.sd[0], r.sw[0], x) : 0, s1 = r.nsib >= 2 ? sm3e(r.su[1], r.sc[1], r.sd[1], r.sw[1], x) : 0;
+    const int ys = r.usey ? sm3e(r.yu, r.yc, r.yd, w, x) : 0;
+    const int a = pre_act(r.ori, r.par, r.usey, q0, q1, q2, s0, s1, ys); int c = 0; for (int t = 0; t < nt; t++) c += a >= kPreT[t]; return uint8_t(c);
+}
+#if defined(__AVX2__)
+static inline __m128i a4_128(const int16_t* p) { return _mm_min_epi16(_mm_abs_epi16(_mm_loadu_si128((const __m128i*)p)), _mm_set1_epi16(4095)); }
+static inline __m256i a4_256(const int16_t* p) { return _mm256_min_epi16(_mm256_abs_epi16(_mm256_loadu_si256((const __m256i*)p)), _mm256_set1_epi16(4095)); }
+static inline __m256i qpar16(const int16_t* pc, const int16_t* pv, int px, bool own) {   // 16 children from 8 parents
+    const __m128i c = a4_128(pc + px), l = a4_128(pc + px - 1), rr = a4_128(pc + px + 1), v = a4_128(pv + px); __m128i ev, od;
+    if (own) { const __m128i base = _mm_add_epi16(_mm_add_epi16(_mm_slli_epi16(c, 2), _mm_slli_epi16(v, 1)), _mm_set1_epi16(4));
+        ev = _mm_srli_epi16(_mm_add_epi16(base, _mm_slli_epi16(l, 1)), 3); od = _mm_srli_epi16(_mm_add_epi16(base, _mm_slli_epi16(rr, 1)), 3); }
+    else { const __m128i base = _mm_add_epi16(_mm_add_epi16(_mm_slli_epi16(c, 1), v), _mm_set1_epi16(2));
+        ev = _mm_srli_epi16(_mm_add_epi16(base, l), 2); od = _mm_srli_epi16(_mm_add_epi16(base, rr), 2); }
+    return _mm256_min_epi16(_mm256_set_m128i(_mm_unpackhi_epi16(ev, od), _mm_unpacklo_epi16(ev, od)), _mm256_set1_epi16(2047));
+}
+static inline __m256i sm316(const int16_t* u, const int16_t* c, const int16_t* d, int x) {
+    const __m256i s = _mm256_add_epi16(_mm256_add_epi16(_mm256_slli_epi16(a4_256(c + x), 2), _mm256_add_epi16(a4_256(u + x), a4_256(d + x))),
+                                       _mm256_add_epi16(_mm256_add_epi16(a4_256(c + x - 1), a4_256(c + x + 1)), _mm256_set1_epi16(4)));
+    return _mm256_min_epi16(_mm256_srli_epi16(s, 3), _mm256_set1_epi16(2047));
+}
+#endif
+static void cls_row_pre(int16_t* const p[3], int pi, int W, const std::vector<BandIP>& bs, size_t bi, int y, int nc, uint8_t* kc) {
+    const BandIP& b = bs[bi]; const int w = b.w, h = b.h; const int ori = int((bi - 1) % 3); const size_t grp = bi - size_t(ori);
+    PreRow r{}; r.ori = ori; r.par = grp >= 4; r.usey = g_prectx == 2 && pi > 0; r.nsib = ori; const int16_t* P = p[pi]; const int nt = nc - 1;
+    if (r.par) { const size_t pg = grp - 3; const int oo[3] = {ori, ori == 0 ? 1 : 0, ori == 2 ? 1 : 2}; const int dy = (y & 1) ? 1 : -1;
+        for (int k = 0; k < 3; k++) { const BandIP& pb = bs[pg + size_t(oo[k])]; const int py = std::min(y >> 1, pb.h - 1), pyn = std::clamp(py + dy, 0, pb.h - 1);
+            r.pc[k] = brow((int16_t*)P, W, pb, py); r.pv[k] = brow((int16_t*)P, W, pb, pyn); r.pw[k] = pb.w; } }
+    for (int k = 0; k < r.nsib; k++) { const BandIP& sb = bs[grp + size_t(k)]; const int sy = std::min(y, sb.h - 1);
+        r.su[k] = brow((int16_t*)P, W, sb, std::max(0, sy - 1)); r.sc[k] = brow((int16_t*)P, W, sb, sy); r.sd[k] = brow((int16_t*)P, W, sb, std::min(sb.h - 1, sy + 1)); r.sw[k] = sb.w; }
+    if (r.usey) { r.yu = brow(p[0], W, b, std::max(0, y - 1)); r.yc = brow(p[0], W, b, y); r.yd = brow(p[0], W, b, std::min(h - 1, y + 1)); }
+    int x = 0;
+#if defined(__AVX2__)
+    if (r.par) {
+        int lim = w - 16; for (int k = 0; k < r.nsib; k++) lim = std::min(lim, r.sw[k] - 17); if (r.usey) lim = std::min(lim, w - 17);
+        int plim = 1 << 30; for (int k = 0; k < 3; k++) plim = std::min(plim, r.pw[k] - 9);   // parent loads up to px + 8
+        for (; x < 16 && x < w; x++) kc[x] = pre_elem(r, x, w, nt);
+        const __m256i one = _mm256_set1_epi16(1);
+        for (; x <= lim && (x >> 1) <= plim; x += 16) { const int px = x >> 1;
+            const __m256i q0 = qpar16(r.pc[0], r.pv[0], px, true), q1 = qpar16(r.pc[1], r.pv[1], px, false), q2 = qpar16(r.pc[2], r.pv[2], px, false);
+            const __m256i s0 = r.nsib >= 1 ? sm316(r.su[0], r.sc[0], r.sd[0], x) : _mm256_setzero_si256(), s1 = r.nsib >= 2 ? sm316(r.su[1], r.sc[1], r.sd[1], x) : _mm256_setzero_si256();
+            const __m256i ys = r.usey ? sm316(r.yu, r.yc, r.yd, x) : _mm256_setzero_si256();
+            auto M = [](__m256i v, int k) { switch (k) { case 1: return v; case 2: return _mm256_slli_epi16(v, 1); case 3: return _mm256_add_epi16(_mm256_slli_epi16(v, 1), v); case 4: return _mm256_slli_epi16(v, 2);
+                case 5: return _mm256_add_epi16(_mm256_slli_epi16(v, 2), v); case 6: return _mm256_add_epi16(_mm256_slli_epi16(v, 2), _mm256_slli_epi16(v, 1)); default: return _mm256_setzero_si256(); } };
+            __m256i a;
+            if (!r.usey) {
+                if (ori == 0) a = _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(M(q0, 4), M(q1, 2)), _mm256_add_epi16(M(q2, 2), _mm256_set1_epi16(4))), 3);
+                else if (ori == 1) a = _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(M(q0, 4), _mm256_add_epi16(q1, q2)), _mm256_add_epi16(M(s0, 2), _mm256_set1_epi16(4))), 3);
+                else a = _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(_mm256_add_epi16(M(q0, 6), M(q1, 2)), _mm256_add_epi16(M(q2, 2), M(s0, 3))), _mm256_add_epi16(M(s1, 3), _mm256_set1_epi16(8))), 4); }
+            else {
+                if (ori == 0) a = _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(M(q0, 6), M(q1, 2)), _mm256_add_epi16(_mm256_add_epi16(M(q2, 2), M(ys, 6)), _mm256_set1_epi16(8))), 4);
+                else if (ori == 1) a = _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(_mm256_add_epi16(M(q0, 6), _mm256_add_epi16(q1, q2)), M(s0, 3)), _mm256_add_epi16(M(ys, 5), _mm256_set1_epi16(8))), 4);
+                else a = _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(_mm256_add_epi16(M(q0, 5), _mm256_add_epi16(q1, q2)), _mm256_add_epi16(M(s0, 2), M(s1, 2))), _mm256_add_epi16(M(ys, 5), _mm256_set1_epi16(8))), 4); }
+            __m256i c = _mm256_setzero_si256();
+            for (int t = 0; t < nt; t++) c = _mm256_sub_epi16(c, _mm256_cmpgt_epi16(a, _mm256_set1_epi16(int16_t(kPreT[t] - 1))));
+            const __m256i pk = _mm256_permute4x64_epi64(_mm256_packus_epi16(c, c), 0x08);
+            _mm_storeu_si128((__m128i*)(kc + x), _mm256_castsi256_si128(pk)); (void)one; }
+    }
+#endif
+    for (; x < w; x++) kc[x] = pre_elem(r, x, w, nt);
+}
+// table switch inside FSE4 (one stream per band; escapes as in enc_ctxsw)
+static void enc_prectx_sw(Out& o, int16_t* const p[3], int pi, int W, const std::vector<BandIP>& bs, size_t bi, std::vector<uint8_t>& t) {
+    const BandIP& b = bs[bi]; const size_t n = (size_t)b.w * b.h; const int nc = prectx_nc(n);
+    thread_local std::vector<uint16_t> z; thread_local std::vector<uint8_t> kc; z.resize(n); kc.resize(n + 32);
+    for (int y = 0; y < b.h; y++) { cls_row_pre(p, pi, W, bs, bi, y, nc, &kc[(size_t)y * b.w]);
+        const int16_t* r = brow(p[pi], W, b, y); uint16_t* zr = &z[(size_t)y * b.w]; for (int x = 0; x < b.w; x++) zr[x] = zz16(r[x]); }
+    if (n < 4) { o.u8(0); o.raw(z.data(), n * 2); return; }
+    size_t ne = 0; for (size_t i = 0; i < n; ++i) ne += z[i] >= 1023;
+    o.var(ne); if (ne) for (size_t i = 0; i < n; ++i) if (z[i] >= 1023) { o.var(z[i] - 1023u); z[i] = 1023; }
+    enc_ctxsw_stream(o, z.data(), kc.data(), n, nc, t);
+}
+static void dec_prectx_sw(In& in, int16_t* const p[3], int pi, int W, const std::vector<BandIP>& bs, size_t bi) {
+    const BandIP& b = bs[bi]; const size_t n = (size_t)b.w * b.h; const int nc = prectx_nc(n); int16_t* P = p[pi];
+    if (n < 4) { if (in.u8() != 0) throw std::runtime_error("ctx raw"); const uint8_t* q = in.take(n * 2); for (size_t k = 0; k < n; k++) { uint16_t v; memcpy(&v, q + 2 * k, 2); brow(P, W, b, int(k / b.w))[k % b.w] = unzz16(v); } return; }
+    size_t ne = in.var(); if (ne > n) throw std::runtime_error("escapes"); thread_local std::vector<uint32_t> ex; ex.resize(ne);
+    for (auto& e : ex) { e = uint32_t(in.var()); if (e + 1023u > 65535u) throw std::runtime_error("escape value"); } size_t je = 0;
+    thread_local CtxDec d; thread_local std::vector<uint8_t> kc; kc.resize(b.w + 32);
+    dec_ctxsw_init(in, d, nc);
+    for (int y = 0; y < b.h; y++) { int16_t* r = brow(P, W, b, y); cls_row_pre(p, pi, W, bs, bi, y, nc, kc.data()); dec_ctxsw_row(d, kc.data(), b.w, r);
+        if (je < ne) for (int x = 0; x < b.w; x++) if (r[x] == -512) r[x] = unzz16(uint16_t(1023 + ex[je++])); }
+    if (je != ne) throw std::runtime_error("escape count");
+}
+
 static void enc_ctx(Out& o, const int16_t* P, int W, const std::vector<BandIP>& bs, size_t bi, CtxBuf& cb, std::vector<uint8_t>& t) {
     const BandIP& b = bs[bi]; const BandIP* pb = bi >= 4 ? &bs[bi - 3] : nullptr; const size_t n = (size_t)b.w * b.h; cb.c.resize(g_ctx); cb.kc.assign(b.w + 32, 0xff);
     uint16_t* ptr[16]; for (int k = 0; k < g_ctx; k++) { if (cb.c[k].size() < n) cb.c[k].resize(n); ptr[k] = cb.c[k].data(); }
@@ -495,9 +614,35 @@ static void dec_ctx(In& in, int16_t* P, int W, const std::vector<BandIP>& bs, si
 #endif
 }
 // ---- coding of three transformed planes (row stride = W) into / out of a byte stream; no allocation inside
+// PRECTX class streams (CTXSW=0, Argon's prototype layout): per class a FSE4 stream (var count + stream)
+static void enc_prectx_cs(Out& o, int16_t* const p[3], int pi, int W, const std::vector<BandIP>& bs, size_t bi, CtxBuf& cb, std::vector<uint8_t>& t) {
+    const BandIP& b = bs[bi]; const size_t n = (size_t)b.w * b.h; const int nc = prectx_nc(n);
+    cb.c.resize(nc); cb.kc.assign(b.w + 32, 0xff); uint16_t* ptr[16]; for (int k = 0; k < nc; k++) { if (cb.c[k].size() < n) cb.c[k].resize(n); ptr[k] = cb.c[k].data(); }
+    for (int y = 0; y < b.h; y++) { const int16_t* r = brow(p[pi], W, b, y); cls_row_pre(p, pi, W, bs, bi, y, nc, cb.kc.data());
+#ifdef PYR53_SIMD_WALK
+        row_put_simd(cb.kc.data(), b.w, nc, ptr, r);
+#else
+        walk4(cb.kc.data(), b.w, nc, ptr, [&](int x, uint16_t* q) { *q = zz16(r[x]); });
+#endif
+    }
+    for (int k = 0; k < nc; k++) { size_t m = size_t(ptr[k] - cb.c[k].data()); o.var(m); if (m) put_stream_esc(o, cb.c[k].data(), m, t); }
+}
+static void dec_prectx_cs(In& in, int16_t* const p[3], int pi, int W, const std::vector<BandIP>& bs, size_t bi, CtxBuf& cb) {
+    const BandIP& b = bs[bi]; const size_t n = (size_t)b.w * b.h; const int nc = prectx_nc(n);
+    cb.c.resize(nc); cb.kc.assign(b.w + 32, 0xff); double tf = now();
+    for (int k = 0; k < nc; k++) { size_t m = in.var(); if (m > n) throw std::runtime_error("class count"); if (cb.c[k].size() < m) cb.c[k].resize(m); if (m) get_stream(in, cb.c[k].data(), m); }
+    g_tf += now() - tf; const uint16_t* ptr[16]; for (int k = 0; k < nc; k++) ptr[k] = cb.c[k].data();
+    for (int y = 0; y < b.h; y++) { int16_t* r = brow(p[pi], W, b, y); cls_row_pre(p, pi, W, bs, bi, y, nc, cb.kc.data());
+#ifdef PYR53_SIMD_WALK
+        row_get_simd(cb.kc.data(), b.w, nc, ptr, r);
+#else
+        walk4(cb.kc.data(), b.w, nc, ptr, [&](int x, const uint16_t* q) { r[x] = unzz16(*q); });
+#endif
+    }
+}
 static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<uint16_t>& s, std::vector<uint8_t>& t) {
     Ctx c = levels(W, H); auto bs = bands_ip(c); if (s.size() < (size_t)W * H) s.resize((size_t)W * H);
-    const bool joint = g_ctx > 0 && g_ctxsw && g_ctxj;
+    const bool joint = g_ctx > 0 && !g_prectx && g_ctxsw && g_ctxj;
     for (size_t pi = 0; pi < 3; pi++) { int16_t* P = p[pi]; size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; const bool mg = merged(bs, bi);
         if (!mg || (bi - 1) % 3 == 0) k = 0;
         g_sp = int(pi); g_sl = bi == 0 ? c.L : b.l + 1; g_sb = bi == 0 ? 0 : int((bi - 1) % 3) + 1;
@@ -507,6 +652,8 @@ static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<ui
                 for (int x = 1; x < b.w; x++) d[x] = zz16(int16_t(r[x] - medf(r[x - 1], u[x], u[x - 1]))); } }
         else if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; enc_rice(o, P, W, bs, bi, kc, t); continue; }
         else if (joint) continue;                                        // detail bands: jointly below
+        else if (ctx_band(bi) && g_prectx && g_ctxsw) { enc_prectx_sw(o, p, int(pi), W, bs, bi, t); continue; }
+        else if (ctx_band(bi) && g_prectx) { thread_local CtxBuf cb; enc_prectx_cs(o, p, int(pi), W, bs, bi, cb, t); continue; }
         else if (ctx_band(bi) && g_ctxsw) { enc_ctxsw(o, P, W, bs, bi, t); continue; }
         else if (ctx_band(bi)) { thread_local CtxBuf cb; enc_ctx(o, P, W, bs, bi, cb, t); continue; }
         else for (int y = 0; y < b.h; y++) { const int16_t* r = brow(P, W, b, y); uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) d[x] = zz16(r[x]); k += b.w; }
@@ -515,10 +662,12 @@ static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<ui
 }
 static void dec_planes(In& in, int16_t* const p[3], int W, int H, std::vector<uint16_t>& s) {
     Ctx c = levels(W, H); auto bs = bands_ip(c); if (s.size() < (size_t)W * H) s.resize((size_t)W * H);
-    const bool joint = g_ctx > 0 && g_ctxsw && g_ctxj;
+    const bool joint = g_ctx > 0 && !g_prectx && g_ctxsw && g_ctxj;
     for (int pi = 0; pi < 3; pi++) { int16_t* P = p[pi]; size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; size_t n = (size_t)b.w * b.h; const bool mg = merged(bs, bi);
         if (joint && bi > 0 && !rice_band(b, bi)) continue;
         if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; double tf = now(); dec_rice(in, P, W, bs, bi, kc); g_tf += now() - tf; continue; }
+        if (ctx_band(bi) && g_prectx && g_ctxsw) { dec_prectx_sw(in, p, pi, W, bs, bi); continue; }
+        if (ctx_band(bi) && g_prectx) { thread_local CtxBuf cb; dec_prectx_cs(in, p, pi, W, bs, bi, cb); continue; }
         if (ctx_band(bi) && g_ctxsw) { dec_ctxsw(in, P, W, bs, bi); continue; }
         if (ctx_band(bi)) { thread_local CtxBuf cb; dec_ctx(in, P, W, bs, bi, cb); continue; }
         if (!mg || (bi - 1) % 3 == 0) { if (mg) n += (size_t)bs[bi + 1].w * bs[bi + 1].h + (size_t)bs[bi + 2].w * bs[bi + 2].h;
