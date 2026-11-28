@@ -63,6 +63,16 @@ static int g_sp = 0, g_sl = 0, g_sb = 0;
 static void (*g_stat)(int p, int l, int b, size_t n, size_t bytes, size_t hdr, double ent) = nullptr;
 static FILE* g_hist = nullptr;   // HIST=file: per stream "p l b n" + 1024 counts (u32), for the histogram study
 // stream: 1 = constant, 0 = raw u16, 6 = FSE4 (as hlc); alphabet < 1024 (checked)
+// Escape: zigzag values >= 1023 (|coefficient| >= 512, rare: deep levels at hard edges) become symbol 1023; the
+// remainders (value - 1023) are listed before the stream in order. Mode 10 = escape list + an ordinary stream.
+static void put_stream(Out& o, const uint16_t* s, size_t n, std::vector<uint8_t>& tmp);
+static void put_stream_esc(Out& o, const uint16_t* s, size_t n, std::vector<uint8_t>& tmp) {
+    size_t ne = 0; for (size_t i = 0; i < n; ++i) ne += s[i] >= 1023;
+    if (!ne) return put_stream(o, s, n, tmp);
+    thread_local std::vector<uint16_t> c; c.assign(s, s + n); o.u8(10); o.var(ne);
+    for (size_t i = 0; i < n; ++i) if (c[i] >= 1023) { o.var(c[i] - 1023u); c[i] = 1023; }
+    put_stream(o, c.data(), n, tmp);
+}
 static void put_stream(Out& o, const uint16_t* s, size_t n, std::vector<uint8_t>& tmp) {
     static unsigned cnt[1024]; memset(cnt, 0, sizeof cnt); unsigned mx = 0;
     for (size_t i = 0; i < n; ++i) { if (s[i] > 1023) throw std::runtime_error("symbol > 1023"); cnt[s[i]]++; }
@@ -78,6 +88,10 @@ static void put_stream(Out& o, const uint16_t* s, size_t n, std::vector<uint8_t>
 }
 static void get_stream(In& in, uint16_t* dst, size_t n) {
     uint8_t mode = in.u8();
+    if (mode == 10) { size_t ne = in.var(); if (ne > n) throw std::runtime_error("escapes"); thread_local std::vector<uint32_t> ex; ex.resize(ne);
+        for (auto& e : ex) e = uint32_t(in.var()); get_stream(in, dst, n); size_t j = 0;
+        for (size_t i = 0; i < n && j < ne; ++i) if (dst[i] == 1023) { if (ex[j] + 1023u > 65535u) throw std::runtime_error("escape value"); dst[i] = uint16_t(1023 + ex[j++]); }
+        if (j != ne) throw std::runtime_error("escape count"); return; }
     if (mode == 1) { uint16_t v = uint16_t(in.var()); std::fill(dst, dst + n, v); return; }
     if (mode == 0) { memcpy(dst, in.take(n * 2), n * 2); return; }
     if (mode != 6) throw std::runtime_error("stream mode");
@@ -358,16 +372,22 @@ static void enc_ctxsw(Out& o, const int16_t* P, int W, const std::vector<BandIP>
         cls_row(y ? brow((int16_t*)P, W, b, y - 1) : nullptr, pb ? brow((int16_t*)P, W, *pb, std::min(y >> 1, pb->h - 1)) : nullptr, b.w, pb ? pb->w : 0, kr);
         uint16_t* zr = &z[(size_t)y * b.w]; for (int x = 0; x < b.w; x++) zr[x] = zz16(r[x]); }
     if (n < 4) { o.u8(0); o.raw(z.data(), n * 2); return; }
+    size_t ne = 0; for (size_t i = 0; i < n; ++i) ne += z[i] >= 1023;   // escapes: symbol 1023 + remainder list (raster order)
+    o.var(ne); if (ne) for (size_t i = 0; i < n; ++i) if (z[i] >= 1023) { o.var(z[i] - 1023u); z[i] = 1023; }
     enc_ctxsw_stream(o, z.data(), kc.data(), n, g_ctx, t);
 }
 static void dec_ctxsw(In& in, int16_t* P, int W, const std::vector<BandIP>& bs, size_t bi) {
     const BandIP& b = bs[bi]; const BandIP* pb = bi >= 4 ? &bs[bi - 3] : nullptr; const size_t n = (size_t)b.w * b.h;
     if (n < 4) { if (in.u8() != 0) throw std::runtime_error("ctx raw"); const uint8_t* q = in.take(n * 2); for (size_t k = 0; k < n; k++) { uint16_t v; memcpy(&v, q + 2 * k, 2); brow(P, W, b, int(k / b.w))[k % b.w] = unzz16(v); } return; }
     thread_local CtxDec d; thread_local std::vector<uint8_t> kc; kc.resize(b.w + 32);
+    size_t ne = in.var(); if (ne > n) throw std::runtime_error("escapes"); thread_local std::vector<uint32_t> ex; ex.resize(ne);
+    for (auto& e : ex) { e = uint32_t(in.var()); if (e + 1023u > 65535u) throw std::runtime_error("escape value"); } size_t je = 0;
     dec_ctxsw_init(in, d, g_ctx);
     for (int y = 0; y < b.h; y++) { int16_t* r = brow(P, W, b, y);
         cls_row(y ? brow(P, W, b, y - 1) : nullptr, pb ? brow(P, W, *pb, std::min(y >> 1, pb->h - 1)) : nullptr, b.w, pb ? pb->w : 0, kc.data());
-        dec_ctxsw_row(d, kc.data(), b.w, r); }
+        dec_ctxsw_row(d, kc.data(), b.w, r);
+        if (je < ne) for (int x = 0; x < b.w; x++) if (r[x] == -512) r[x] = unzz16(uint16_t(1023 + ex[je++])); }   // -512 = unzz(1023)
+    if (je != ne) throw std::runtime_error("escape count");
 }
 // ---- CTXJ=1 (off by default: no speed gain measured): a detail band of Y, U and V in ONE bitstream, as hlc mode 7: symbol order
 // Y_i U_i V_i Y_i+1 ..., 4 states per plane (state of plane p for sample i: i & 3), every plane its own class tables
@@ -459,7 +479,7 @@ static void enc_ctx(Out& o, const int16_t* P, int W, const std::vector<BandIP>& 
 #else
         walk4(cb.kc.data(), b.w, g_ctx, ptr, [&](int x, uint16_t* q) { *q = zz16(r[x]); }); }
 #endif
-    for (int k = 0; k < g_ctx; k++) { size_t m = size_t(ptr[k] - cb.c[k].data()); o.var(m); if (m) put_stream(o, cb.c[k].data(), m, t); }
+    for (int k = 0; k < g_ctx; k++) { size_t m = size_t(ptr[k] - cb.c[k].data()); o.var(m); if (m) put_stream_esc(o, cb.c[k].data(), m, t); }
 }
 static void dec_ctx(In& in, int16_t* P, int W, const std::vector<BandIP>& bs, size_t bi, CtxBuf& cb) {
     const BandIP& b = bs[bi]; const BandIP* pb = bi >= 4 ? &bs[bi - 3] : nullptr; cb.c.resize(g_ctx); cb.kc.assign(b.w + 32, 0xff);
@@ -490,7 +510,7 @@ static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<ui
         else if (ctx_band(bi) && g_ctxsw) { enc_ctxsw(o, P, W, bs, bi, t); continue; }
         else if (ctx_band(bi)) { thread_local CtxBuf cb; enc_ctx(o, P, W, bs, bi, cb, t); continue; }
         else for (int y = 0; y < b.h; y++) { const int16_t* r = brow(P, W, b, y); uint16_t* d = s.data() + k; for (int x = 0; x < b.w; x++) d[x] = zz16(r[x]); k += b.w; }
-        if (!mg || (bi - 1) % 3 == 2) put_stream(o, s.data(), k, t); } }
+        if (!mg || (bi - 1) % 3 == 2) put_stream_esc(o, s.data(), k, t); } }
     if (joint) for (size_t bi = 1; bi < bs.size(); bi++) if (!rice_band(bs[bi], bi)) enc_ctxj(o, p, W, bs, bi, t);
 }
 static void dec_planes(In& in, int16_t* const p[3], int W, int H, std::vector<uint16_t>& s) {

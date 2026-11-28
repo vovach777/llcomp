@@ -66,7 +66,7 @@ static std::vector<uint8_t> enc_t2(const uint8_t* rgb, int W, int H, double& txf
                 if (bi == 0) { const int16_t* u = y ? brow(P.data(), W, b, y - 1) : nullptr;
                     for (int x = 0; x < w; x++) { int a = x ? r[x - 1] : (u ? u[x] : 0), bb = u ? u[x] : a, cc = (x && u) ? u[x - 1] : bb; s[k++] = (uint16_t)zz(r[x] - med3(a, bb, cc)); } }
                 else { for (int x = 0; x < w; x++) s[k + x] = zz16(r[x0 + x]); k += w; } }
-            put_stream(o, s.data(), k, t); }); }
+            put_stream_esc(o, s.data(), k, t); }); }
     tent = now() - t0; return o.b;
 }
 static std::vector<uint8_t> dec_t2(const std::vector<uint8_t>& buf, double& txf, double& tent) {
