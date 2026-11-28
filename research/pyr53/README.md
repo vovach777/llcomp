@@ -283,6 +283,11 @@ table indexing was slower, 114 vs 126 MP/s, removed); most of the gap was the cl
 vectorised poorly. AVX2 class row (16 coefficients per step in int16, parent widened by unpacklo / hi): AVX2 build
 dec 98 → 119–123 MP/s, enc 81–83 (base 163–169 / 128). Bytes unchanged.
 
+Tried and dropped (AVX2 build, 6 images, dec entropy stage, base 67 ms, context 98.5 ms): flat class tables
+(entry = tab[(class << tl) + state] instead of loading the class table pointer) 107.9 ms, slower; parent row widened
+once per two child rows 97.3 ms, no measurable gain. For one thread the switch-table FSE4 is at its ceiling: the rest
+is the class rows (~15 ms) and the table switch per symbol (~15 ms).
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.
