@@ -367,6 +367,20 @@ Decode of the base is 94% of CTX=0 while still beating J2K. QUADCTX and FASTCTX 
 CTXTL=10. Any of CTX, QUADCTX, PRECTX, FASTCTX, FASTRICE, RICE, CTXJ, CTXP, MERGEN switches the preset off, so older
 command lines give the same bytes as before (checked: CTX=0, CTX=6, PRECTX=2 CTX=10, F13, QUADCTX TL=11, MODE=1/2/3
 tiles). The plain one-table-per-band line is now `CTX=0`.
+
+CLIC train, 59 images (every 10th .pln of clic-palic2 `color/`, unpacked by palic-2; 1 thread `taskset -c 0`, AVX2,
+REPS=3, bad=0 on all 59; J2K per file from `clictrain_j2k.txt`; run reported by Vladimir, arithmetic checked by Claude):
+
+| codec | bytes | bpp | vs J2K (wins) | vs .pln (wins) | enc MP/s | dec MP/s |
+|---|---|---|---|---|---|---|
+| J2K OpenJPEG | 136 565 119 | 8.542 | 0.00% | −0.01% | ~2.9 | ~3.4 |
+| PALIC-2 (.pln, tile 288) | 136 578 873 | 8.543 | +0.01% | 0.00% | 126.6 | 148.2 |
+| pyr53 CTX=0 | 146 153 842 | 9.142 | +7.02% (1/59) | +7.01% (4/59) | 111.7 | 166.3 |
+| **pyr53 QUADCTX=1 CTX=8 TL=10 (default)** | **134 290 678** | **8.400** | **−1.67% (55/59)** | **−1.68% (45/59)** | **98.0** | **160.0** |
+| pyr53 QUADCTX=1 CTX=8 TL=11 | 133 853 623 | 8.372 | −1.99% (56/59) | −2.00% (46/59) | 99.5 | 153.3 |
+| pyr53 QUADCTX=1 CTX=10 TL=11 | 133 775 531 | 8.367 | −2.04% (56/59) | −2.05% (47/59) | 96.8 | 148.3 |
+
+Default vs .pln: from −6.48% (noah-basle-25980) to +7.25% (ezra-jeffrey-87323); decode 8% faster than .pln.
 Rejected by Argon (12 CLIC): QUADCTX=2 (17-symbol FSE + raw Rice mantissas) −1.08…−1.35% at 93–97 MP/s;
 QUADCTX=3 (256-symbol quad alphabet) 61–72 MP/s; QUADCTX=4 (zero mask) −0.04…−0.14% for −13…−38% decode.
 
