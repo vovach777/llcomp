@@ -1146,40 +1146,214 @@ static void fill_par_kc(const int16_t* P, int W, int H, int pi, const std::vecto
 
 static void enc_quadctx_sw(Out& o, int16_t* const p[3], int pi, int W, int H, const std::vector<BandIP>& bs, size_t bi, std::vector<uint8_t>& t) {
     const BandIP& b = bs[bi]; const int w = b.w, h = b.h; const size_t n = (size_t)w * h; const int nc = prectx_nc(n);
-    thread_local std::vector<uint16_t> z; thread_local std::vector<uint8_t> kc, kcp;
+    if (n < 4) {
+        thread_local std::vector<uint16_t> zr; zr.resize(n);
+        size_t k = 0;
+        for (int y = 0; y < h; y++) { const int16_t* r = brow(p[pi], W, b, y); for (int x = 0; x < w; x++) zr[k++] = zz16(r[x]); }
+        o.u8(0); o.raw(zr.data(), n * 2); return;
+    }
+    thread_local std::vector<uint16_t> z;
+    thread_local std::vector<uint8_t> kc, kcp, qcls;
+    thread_local std::vector<uint32_t> ex;
+    thread_local std::vector<unsigned> cnt;
     int pw = 0, ph = 0;
     fill_par_kc(p[pi], W, H, pi, bs, bi, nc, kcp, pw, ph);
-    z.resize(n); kc.resize(n + 32);
-    size_t k = 0;
-    // 2-row strips: emit 2x2 quads [TL, TR, BL, BR] consecutively so all 4 FSE4 lanes share ONE class c!
+
+    z.resize(n);
+    ex.clear();
+    cnt.assign((size_t)nc * 1024, 0);
+    unsigned nk[16] = {0}, mx[16] = {0};
+    const bool even_w = (w & 1) == 0;
+    const size_t nq_even = even_w ? (size_t(w >> 1) * size_t(h >> 1)) : 0;
+    if (even_w) qcls.resize(nq_even);
+    else kc.resize(n + 32);
+
+    size_t k = 0, qi = 0;
+    uint16_t* __restrict zp = z.data();
+    unsigned* __restrict cntp = cnt.data();
     int y = 0;
+    const int q_even_w = (w & ~1);
+    const int lim_x_base = std::min(q_even_w, pw * 2);
+
     for (; y + 2 <= h; y += 2) {
         const int16_t* r0 = brow(p[pi], W, b, y);
         const int16_t* r1 = brow(p[pi], W, b, y + 1);
         const uint8_t* kr = kcp.data() + size_t(std::min(y >> 1, ph - 1)) * pw;
         int x = 0;
+#if defined(__AVX2__) && !defined(PYR53_FASTCTX_SCALAR)
+        const __m256i v_cap = _mm256_set1_epi16(1022);
+        const int lim_v = lim_x_base & ~15;
+        for (; x < lim_v; x += 16) {
+            const __m256i a0 = _mm256_loadu_si256((const __m256i*)(r0 + x));
+            const __m256i a1 = _mm256_loadu_si256((const __m256i*)(r1 + x));
+            const __m256i z0 = _mm256_xor_si256(_mm256_slli_epi16(a0, 1), _mm256_srai_epi16(a0, 15));
+            const __m256i z1 = _mm256_xor_si256(_mm256_slli_epi16(a1, 1), _mm256_srai_epi16(a1, 15));
+            // Pack 2x2 quads: [r0[0],r0[1],r1[0],r1[1]], [r0[2],r0[3],r1[2],r1[3]], ...
+            const __m256i lo = _mm256_unpacklo_epi32(z0, z1);
+            const __m256i hi = _mm256_unpackhi_epi32(z0, z1);
+            const __m256i q_a = _mm256_permute2x128_si256(lo, hi, 0x20);
+            const __m256i q_b = _mm256_permute2x128_si256(lo, hi, 0x31);
+            _mm256_storeu_si256((__m256i*)(zp + k), q_a);
+            _mm256_storeu_si256((__m256i*)(zp + k + 16), q_b);
+            const __m256i mxv = _mm256_max_epu16(z0, z1);
+            const int has_esc = _mm256_movemask_epi8(_mm256_cmpeq_epi16(_mm256_max_epu16(mxv, v_cap), v_cap)) != -1;
+            if (__builtin_expect(has_esc, 0)) {
+                for (int j = 0; j < 32; ++j) {
+                    if (zp[k + j] >= 1023) { ex.push_back(zp[k + j] - 1023u); zp[k + j] = 1023; }
+                }
+            }
+            const uint8_t* kp = kr + (x >> 1);
+            if (even_w) {
+                memcpy(qcls.data() + qi, kp, 8);
+                qi += 8;
+            } else {
+                uint8_t* kd = kc.data() + k;
+                for (int j = 0; j < 8; ++j) { uint8_t c = kp[j]; kd[j*4]=c; kd[j*4+1]=c; kd[j*4+2]=c; kd[j*4+3]=c; }
+            }
+            for (int j = 0; j < 8; ++j) {
+                const uint8_t c = kp[j];
+                unsigned* ck = cntp + size_t(c) * 1024;
+                const uint16_t* q = zp + k + j * 4;
+                ck[q[0]]++; ck[q[1]]++; ck[q[2]]++; ck[q[3]]++;
+                nk[c] += 4;
+            }
+            k += 32;
+        }
+#endif
         for (; x + 2 <= w; x += 2) {
             const uint8_t c = kr[std::min(x >> 1, pw - 1)];
-            z[k] = zz16(r0[x]);     kc[k] = c; ++k;
-            z[k] = zz16(r0[x + 1]); kc[k] = c; ++k;
-            z[k] = zz16(r1[x]);     kc[k] = c; ++k;
-            z[k] = zz16(r1[x + 1]); kc[k] = c; ++k;
+            uint16_t s0 = zz16(r0[x]), s1 = zz16(r0[x + 1]), s2 = zz16(r1[x]), s3 = zz16(r1[x + 1]);
+            if (__builtin_expect((s0 | s1 | s2 | s3) >= 1023, 0)) {
+                if (s0 >= 1023) { ex.push_back(s0 - 1023u); s0 = 1023; }
+                if (s1 >= 1023) { ex.push_back(s1 - 1023u); s1 = 1023; }
+                if (s2 >= 1023) { ex.push_back(s2 - 1023u); s2 = 1023; }
+                if (s3 >= 1023) { ex.push_back(s3 - 1023u); s3 = 1023; }
+            }
+            zp[k] = s0; zp[k + 1] = s1; zp[k + 2] = s2; zp[k + 3] = s3;
+            if (even_w) qcls[qi++] = c;
+            else { kc[k] = c; kc[k + 1] = c; kc[k + 2] = c; kc[k + 3] = c; }
+            unsigned* ck = cntp + size_t(c) * 1024;
+            ck[s0]++; ck[s1]++; ck[s2]++; ck[s3]++;
+            nk[c] += 4;
+            k += 4;
         }
         if (x < w) {
             const uint8_t c = kr[std::min(x >> 1, pw - 1)];
-            z[k] = zz16(r0[x]); kc[k] = c; ++k;
-            z[k] = zz16(r1[x]); kc[k] = c; ++k;
+            uint16_t s0 = zz16(r0[x]), s1 = zz16(r1[x]);
+            if (s0 >= 1023) { ex.push_back(s0 - 1023u); s0 = 1023; }
+            if (s1 >= 1023) { ex.push_back(s1 - 1023u); s1 = 1023; }
+            zp[k] = s0; kc[k] = c; ++k;
+            zp[k] = s1; kc[k] = c; ++k;
+            unsigned* ck = cntp + size_t(c) * 1024;
+            ck[s0]++; ck[s1]++; nk[c] += 2;
         }
     }
+    const size_t quad_end = k;
     if (y < h) {
         const int16_t* r0 = brow(p[pi], W, b, y);
         const uint8_t* kr = kcp.data() + size_t(std::min(y >> 1, ph - 1)) * pw;
-        for (int x = 0; x < w; x++) { z[k] = zz16(r0[x]); kc[k] = kr[std::min(x >> 1, pw - 1)]; ++k; }
+        if (even_w) kc.resize(n + 32);
+        for (int x = 0; x < w; x++) {
+            const uint8_t c = kr[std::min(x >> 1, pw - 1)];
+            uint16_t s0 = zz16(r0[x]);
+            if (s0 >= 1023) { ex.push_back(s0 - 1023u); s0 = 1023; }
+            zp[k] = s0; kc[k] = c; ++k;
+            cntp[size_t(c) * 1024 + s0]++; nk[c]++;
+        }
     }
-    if (n < 4) { o.u8(0); o.raw(z.data(), n * 2); return; }
-    size_t ne = 0; for (size_t i = 0; i < n; ++i) ne += z[i] >= 1023;
-    o.var(ne); if (ne) for (size_t i = 0; i < n; ++i) if (z[i] >= 1023) { o.var(z[i] - 1023u); z[i] = 1023; }
-    enc_ctxsw_stream(o, z.data(), kc.data(), n, nc, t);
+
+    o.var(ex.size());
+    for (uint32_t e : ex) o.var(e);
+
+    // Build FSE4 CTables & encode with register-resident 4-lane states + 1 table lookup per 2x2 quad!
+    unsigned present = 0, tl = 5;
+    static const unsigned ctl = getenv("CTXTL") ? atoi(getenv("CTXTL")) : g_tl;
+    const unsigned tcap = std::min(ctl, std::max(9u, bwv(uint32_t(n)) - 1 - 4));
+    for (int c = 0; c < nc; c++) {
+        if (!nk[c]) continue;
+        present |= 1u << c;
+        unsigned* ck = cntp + size_t(c) * 1024;
+        int distinct = 0;
+        for (unsigned v = 0; v < 1024; ++v) if (ck[v]) { mx[c] = v; distinct++; }
+        if (distinct == 1) { unsigned v = mx[c] ? 0 : 1; ck[v] = 1; nk[c]++; mx[c] = std::max(mx[c], v); }
+        tl = std::max(tl, FSE_optimalTableLog(tcap, nk[c], mx[c]));
+    }
+    t.resize(n * 2 + 1024 + 600 * nc);
+    size_t hd = 0; uint8_t* dst = t.data(); const size_t cap = t.size();
+    dst[hd++] = uint8_t(tl); dst[hd++] = uint8_t(present); dst[hd++] = uint8_t(present >> 8);
+    thread_local std::vector<FSE_CTable> ct(16 * FSE_CTABLE_SIZE_U32(13, 1023));
+    const size_t cts = FSE_CTABLE_SIZE_U32(13, 1023);
+    const U16* stT[16];
+    const FSE_symbolCompressionTransform* sTT[16];
+    for (int c = 0; c < nc; c++) {
+        if (!(present >> c & 1)) continue;
+        short norm[1024];
+        if (FSE_isError(FSE_normalizeCount(norm, tl, cntp + size_t(c) * 1024, nk[c], mx[c]))) throw std::runtime_error("normalize");
+        size_t hh = FSE_writeNCount(dst + hd, cap - hd, norm, mx[c], tl);
+        if (FSE_isError(hh)) throw std::runtime_error("ncount");
+        hd += hh;
+        FSE_CTable* ct_c = &ct[c * cts];
+        if (FSE_isError(FSE_buildCTableU16(ct_c, norm, mx[c], tl))) throw std::runtime_error("ctable");
+        FSE_CState_t tmpst; FSE_initCState(&tmpst, ct_c);
+        stT[c] = (const U16*)tmpst.stateTable;
+        sTT[c] = (const FSE_symbolCompressionTransform*)tmpst.symbolTT;
+    }
+
+    BIT_CStream_t bc;
+    if (FSE_isError(BIT_initCStream(&bc, dst + hd, cap - hd))) throw std::runtime_error("bitstream");
+    FSE_CState_t st[4];
+    size_t i = n;
+    auto cls_at = [&](size_t idx) -> uint8_t { return (even_w && idx < quad_end) ? qcls[idx >> 2] : kc[idx]; };
+    for (size_t j = 0; j < 4; ++j) { --i; FSE_initCState2(&st[i & 3], &ct[cls_at(i) * cts], zp[i]); }
+    ptrdiff_t v0 = st[0].value, v1 = st[1].value, v2 = st[2].value, v3 = st[3].value;
+    ptrdiff_t* vs[4] = {&v0, &v1, &v2, &v3};
+
+    while (i > 0 && (i & 3)) {
+        --i;
+        const uint8_t c = cls_at(i);
+        ptrdiff_t& v = *vs[i & 3];
+        const FSE_symbolCompressionTransform tt = sTT[c][zp[i]];
+        const U32 nb = (U32)((v + tt.deltaNbBits) >> 16);
+        BIT_addBits(&bc, v, nb);
+        v = stT[c][(v >> nb) + tt.deltaFindState];
+        if ((i & 3) == 0) BIT_flushBits(&bc);
+    }
+    // Tail after quad_end (if h is odd) or all symbols if w is odd
+    const size_t fast_stop = even_w ? quad_end : 0;
+    for (; i > fast_stop; i -= 4) {
+        { const uint8_t c = cls_at(i - 1); const auto tt = sTT[c][zp[i - 1]]; const U32 nb = (U32)((v3 + tt.deltaNbBits) >> 16); BIT_addBits(&bc, v3, nb); v3 = stT[c][(v3 >> nb) + tt.deltaFindState]; }
+        { const uint8_t c = cls_at(i - 2); const auto tt = sTT[c][zp[i - 2]]; const U32 nb = (U32)((v2 + tt.deltaNbBits) >> 16); BIT_addBits(&bc, v2, nb); v2 = stT[c][(v2 >> nb) + tt.deltaFindState]; }
+        { const uint8_t c = cls_at(i - 3); const auto tt = sTT[c][zp[i - 3]]; const U32 nb = (U32)((v1 + tt.deltaNbBits) >> 16); BIT_addBits(&bc, v1, nb); v1 = stT[c][(v1 >> nb) + tt.deltaFindState]; }
+        { const uint8_t c = cls_at(i - 4); const auto tt = sTT[c][zp[i - 4]]; const U32 nb = (U32)((v0 + tt.deltaNbBits) >> 16); BIT_addBits(&bc, v0, nb); v0 = stT[c][(v0 >> nb) + tt.deltaFindState]; }
+        BIT_flushBits(&bc);
+    }
+    if (even_w) {
+        // Ultra-fast 2x2 quad loop: ONE class + ONE table lookup per 4 symbols, 4 register states!
+        const uint8_t* __restrict qp = qcls.data();
+        for (; i >= 4; i -= 4) {
+            const uint8_t c = qp[(i - 4) >> 2];
+            const U16* __restrict stTab = stT[c];
+            const FSE_symbolCompressionTransform* __restrict symTT = sTT[c];
+            const FSE_symbolCompressionTransform tt3 = symTT[zp[i - 1]];
+            const FSE_symbolCompressionTransform tt2 = symTT[zp[i - 2]];
+            const FSE_symbolCompressionTransform tt1 = symTT[zp[i - 3]];
+            const FSE_symbolCompressionTransform tt0 = symTT[zp[i - 4]];
+            const U32 nb3 = (U32)((v3 + tt3.deltaNbBits) >> 16);
+            const U32 nb2 = (U32)((v2 + tt2.deltaNbBits) >> 16);
+            const U32 nb1 = (U32)((v1 + tt1.deltaNbBits) >> 16);
+            const U32 nb0 = (U32)((v0 + tt0.deltaNbBits) >> 16);
+            BIT_addBits(&bc, v3, nb3); v3 = stTab[(v3 >> nb3) + tt3.deltaFindState];
+            BIT_addBits(&bc, v2, nb2); v2 = stTab[(v2 >> nb2) + tt2.deltaFindState];
+            BIT_addBits(&bc, v1, nb1); v1 = stTab[(v1 >> nb1) + tt1.deltaFindState];
+            BIT_addBits(&bc, v0, nb0); v0 = stTab[(v0 >> nb0) + tt0.deltaFindState];
+            BIT_flushBits(&bc);
+        }
+    }
+    st[0].value = v0; st[1].value = v1; st[2].value = v2; st[3].value = v3;
+    for (size_t j = 4; j-- > 0;) FSE_flushCState(&bc, &st[j]);
+    size_t cs = BIT_closeCStream(&bc);
+    if (!cs) throw std::runtime_error("overflow");
+    o.u8(8); o.var(hd + cs); o.raw(t.data(), hd + cs);
 }
 
 static void dec_quadctx_sw(In& in, int16_t* const p[3], int pi, int W, int H, const std::vector<BandIP>& bs, size_t bi) {

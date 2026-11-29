@@ -348,11 +348,17 @@ row; scalar `-DPYR53_FASTCTX_SCALAR` build: same 32 712 385 B). J2K = 33 083 133
 | mode | bytes | vs J2K | enc MP/s | dec MP/s |
 |---|---|---|---|---|
 | CTX=0 | 35 453 758 | +7.17% | 135 | 188 |
-| **QUADCTX=1 CTX=8 CTXTL=10 (base)** | **32 712 385** | **−1.12%** | **78** | **176** |
-| QUADCTX=1 CTX=8 CTXTL=11 | 32 587 430 | −1.50% | 77 | 163 |
-| QUADCTX=1 CTX=10 CTXTL=11 | 32 543 729 | −1.63% | 77 | 160 |
+| **QUADCTX=1 CTX=8 CTXTL=10 (base)** | **32 712 385** | **−1.12%** | **120** (v2) | **176** |
+| QUADCTX=1 CTX=8 CTXTL=11 | 32 587 430 | −1.50% | 124 (v2) | 163 |
+| QUADCTX=1 CTX=10 CTXTL=11 | 32 543 729 | −1.63% | 118 (v2) | 160 |
 | PRECTX=1 FASTCTX=13 CTX=10 CTXTL=11 | 32 316 459 | −2.32% | 80 | 130 |
 | PRECTX=1 FASTCTX=8 CTX=10 CTXTL=11 | 32 277 817 | −2.43% | 79 | 125 |
+
+Encoder v2 (Argon): one fused AVX2 pass packs 8 quads, scans escapes with one max and builds the per-quad histogram
+(1 class byte per quad instead of per pixel); the 4-lane FSE4 encoder keeps its states in registers with one table
+lookup per quad. Same bytes as v1 (12 CLIC and odd crops 701×333, 60×59, 33×17, 1001×776; scalar build too).
+Claude, REPS=5, encode MP/s v1 → v2: CTX=8 TL=10 81 → 120, CTX=8 TL=11 77 → 124, CTX=10 TL=11 56–77 → 118
+(this machine is noisy: decode of the same build moves 163–187 between runs).
 
 Decode of the base is 94% of CTX=0 while still beating J2K. QUADCTX and FASTCTX are two points of one front:
 +1.2% bytes for +35% decode speed. Defaults in the code are unchanged (flags as above).
