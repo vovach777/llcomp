@@ -335,6 +335,30 @@ The class row is the cost: ~190 vector ops per 16 coefficients (15 loads with |v
 blend, 9 compares), 1.4–1.8 ns per coefficient in isolation; ten class tables of tableLog 12 (160 KB) add L1 misses
 (CTXTL=11: +0.09% size, −10 ms). A mirror of |v| per band (to skip the repeated abs) did not help and was removed.
 
+## QUADCTX=1: one context per 2×2 quad (Argon, 29.11, frozen base)
+
+Argon's base (`argon_2026-11-29_quadctx1/`, patch against c69b411; dead-end QUADCTX=2/3/4 stripped). One class per
+2×2 quad of children from the 3×3-smoothed ParCache of the parent level (computed once per level, no row-to-row
+dependency); the four children are decoded in the four FSE4 lanes with one table pointer, and unzz16 is folded into
+the top 12 signed bits of the decode table entry (`build_dtable_unzz`). Old modes give the same bytes as before.
+
+Claude's check, 12 CLIC images, 1 thread AVX2, TS=100000, REPS=5, Xeon 2.3 GHz (bytes identical to Argon's in every
+row; scalar `-DPYR53_FASTCTX_SCALAR` build: same 32 712 385 B). J2K = 33 083 133 B.
+
+| mode | bytes | vs J2K | enc MP/s | dec MP/s |
+|---|---|---|---|---|
+| CTX=0 | 35 453 758 | +7.17% | 135 | 188 |
+| **QUADCTX=1 CTX=8 CTXTL=10 (base)** | **32 712 385** | **−1.12%** | **78** | **176** |
+| QUADCTX=1 CTX=8 CTXTL=11 | 32 587 430 | −1.50% | 77 | 163 |
+| QUADCTX=1 CTX=10 CTXTL=11 | 32 543 729 | −1.63% | 77 | 160 |
+| PRECTX=1 FASTCTX=13 CTX=10 CTXTL=11 | 32 316 459 | −2.32% | 80 | 130 |
+| PRECTX=1 FASTCTX=8 CTX=10 CTXTL=11 | 32 277 817 | −2.43% | 79 | 125 |
+
+Decode of the base is 94% of CTX=0 while still beating J2K. QUADCTX and FASTCTX are two points of one front:
++1.2% bytes for +35% decode speed. Defaults in the code are unchanged (flags as above).
+Rejected by Argon (12 CLIC): QUADCTX=2 (17-symbol FSE + raw Rice mantissas) −1.08…−1.35% at 93–97 MP/s;
+QUADCTX=3 (256-symbol quad alphabet) 61–72 MP/s; QUADCTX=4 (zero mask) −0.04…−0.14% for −13…−38% decode.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.

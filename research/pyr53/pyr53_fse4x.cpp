@@ -300,6 +300,20 @@ static inline void row_get_simd(const uint8_t* kc, int w, int nc, const uint16_t
 // coded with the table of its class (encoder backwards, decoder forwards; class rows are computed before the row is
 // decoded since they never use the left neighbour). Header: u8 tableLog, u16 mask of present classes, NCount of each.
 static int g_ctxsw = getenv("CTXSW") ? atoi(getenv("CTXSW")) : 1;
+static bool build_dtable_unzz(const short* norm, unsigned mx, unsigned tl, uint32_t* T) {
+    thread_local std::vector<uint16_t> nxt(1024);
+    const uint32_t ts = 1u << tl, mask = ts - 1, step = (ts >> 1) + (ts >> 3) + 3; uint32_t hi = ts - 1;
+    for (unsigned s = 0; s <= mx; ++s) { if (norm[s] == -1) { T[hi--] = s; nxt[s] = 1; } else nxt[s] = uint16_t(norm[s]); }
+    uint32_t pos = 0;
+    for (unsigned s = 0; s <= mx; ++s) for (int k = 0; k < norm[s]; ++k) { T[pos] = s; pos = (pos + step) & mask; while (pos > hi) pos = (pos + step) & mask; }
+    if (pos) return false;
+    for (uint32_t u = 0; u < ts; ++u) {
+        uint32_t s = T[u], ns = nxt[s]++, nb = tl - bwv(ns) + 1;
+        uint32_t uz = uint32_t(int32_t(unzz16(uint16_t(s)))) << 20;
+        T[u] = (((ns << nb) - ts) & 0xffffu) | (nb << 16) | uz;
+    }
+    return true;
+}
 static bool build_dtable(const short* norm, unsigned mx, unsigned tl, uint32_t* T) {   // as fse4_dec: flat u32 entries
     thread_local std::vector<uint16_t> nxt(1024);
     const uint32_t ts = 1u << tl, mask = ts - 1, step = (ts >> 1) + (ts >> 3) + 3; uint32_t hi = ts - 1;
@@ -341,6 +355,17 @@ static void enc_ctxsw_stream(Out& o, const uint16_t* s, const uint8_t* c, size_t
     o.u8(8); o.var(h + cs); o.raw(tmp.data(), h + cs);
 }
 struct CtxDec { BIT_DStream_t bd; uint32_t st[4]; const uint32_t* T[16]; size_t i = 0; std::vector<uint32_t> tab; unsigned tl = 0; };
+static void dec_ctxsw_init_unzz(In& in, CtxDec& d, int nc) {
+    if (in.u8() != 8) throw std::runtime_error("ctx mode"); size_t len = in.var(); const uint8_t* src = in.take(len); size_t h = 0;
+    if (len < 3) throw std::runtime_error("ctx header"); unsigned tl = src[h++]; unsigned present = src[h] | src[h + 1] << 8; h += 2;
+    if (tl < 5 || tl > 13) throw std::runtime_error("ctx tl"); d.tab.resize((size_t)nc << tl); d.tl = tl;
+    for (int k = 0; k < nc; k++) { d.T[k] = nullptr; if (!(present >> k & 1)) continue; short norm[1024]; unsigned mx = 1023, tk;
+        size_t hh = FSE_readNCount(norm, &mx, &tk, src + h, len - h); if (FSE_isError(hh) || tk != tl) throw std::runtime_error("ctx ncount"); h += hh;
+        uint32_t* T = &d.tab[(size_t)k << tl]; if (!build_dtable_unzz(norm, mx, tl, T)) throw std::runtime_error("ctx spread"); d.T[k] = T; }
+    if (FSE_isError(BIT_initDStream(&d.bd, src + h, len - h))) throw std::runtime_error("ctx bitstream");
+    for (int k = 0; k < 4; ++k) { d.st[k] = uint32_t(BIT_readBits(&d.bd, tl)); BIT_reloadDStream(&d.bd); }
+    d.i = 0;
+}
 static void dec_ctxsw_init(In& in, CtxDec& d, int nc) {
     if (in.u8() != 8) throw std::runtime_error("ctx mode"); size_t len = in.var(); const uint8_t* src = in.take(len); size_t h = 0;
     if (len < 3) throw std::runtime_error("ctx header"); unsigned tl = src[h++]; unsigned present = src[h] | src[h + 1] << 8; h += 2;
@@ -483,6 +508,7 @@ static int g_prectx = getenv("PRECTX") ? atoi(getenv("PRECTX")) : 0;
 static int g_fastctx = getenv("FASTCTX") ? atoi(getenv("FASTCTX")) : 0;
 static int g_fastrice = getenv("FASTRICE") ? atoi(getenv("FASTRICE")) : 0;
 static int g_frlev = getenv("FRLEV") ? atoi(getenv("FRLEV")) : 1;
+static int g_quadctx = getenv("QUADCTX") ? atoi(getenv("QUADCTX")) : 0;
 
 
 // Precomputed parent activity cache per (plane, level):
@@ -1092,7 +1118,163 @@ static void dec_hybrid(In& in, int16_t* const p[3], int pi, int W, int H, const 
     }
 }
 
-// table switch inside FSE4 (one stream per band; escapes as in enc_ctxsw)
+
+// QUADCTX=1: 1 context per 2x2 quad from 3x3-smoothed ParCache (computed ONCE per parent level!).
+// All 4 corners of a 2x2 quad [TL, TR, BL, BR] are coded/decoded by the 4 FSE4 lanes using ONE shared table pointer d.T[c]!
+static void fill_par_kc(const int16_t* P, int W, int H, int pi, const std::vector<BandIP>& bs, size_t bi, int nc, std::vector<uint8_t>& kcp, int& pw_out, int& ph_out) {
+    const int ori = int((bi - 1) % 3); const size_t grp = bi - size_t(ori);
+    const int nt = nc - 1;
+    if (grp < 4) {
+        pw_out = (bs[bi].w + 1) >> 1; ph_out = (bs[bi].h + 1) >> 1;
+        kcp.assign(size_t(pw_out) * ph_out + 32, 0);
+        return;
+    }
+    g_pc.ensure(P, W, H, pi, bs, grp - 3, 12); // 3x3-smoothed ParCache once per level!
+    pw_out = g_pc.pw; ph_out = g_pc.ph;
+    const size_t n = size_t(pw_out) * ph_out;
+    kcp.resize(n + 32);
+    const int16_t* src = g_pc.m[ori].data();
+    size_t i = 0;
+#if defined(__AVX2__) && !defined(PYR53_FASTCTX_SCALAR)
+    for (; i + 16 <= n; i += 16) {
+        const __m256i a = _mm256_loadu_si256((const __m256i*)(src + i));
+        _mm_storeu_si128((__m128i*)(kcp.data() + i), act16_to_cls_avx2(a, nt));
+    }
+#endif
+    for (; i < n; i++) kcp[i] = act1_to_cls(src[i], nt);
+}
+
+static void enc_quadctx_sw(Out& o, int16_t* const p[3], int pi, int W, int H, const std::vector<BandIP>& bs, size_t bi, std::vector<uint8_t>& t) {
+    const BandIP& b = bs[bi]; const int w = b.w, h = b.h; const size_t n = (size_t)w * h; const int nc = prectx_nc(n);
+    thread_local std::vector<uint16_t> z; thread_local std::vector<uint8_t> kc, kcp;
+    int pw = 0, ph = 0;
+    fill_par_kc(p[pi], W, H, pi, bs, bi, nc, kcp, pw, ph);
+    z.resize(n); kc.resize(n + 32);
+    size_t k = 0;
+    // 2-row strips: emit 2x2 quads [TL, TR, BL, BR] consecutively so all 4 FSE4 lanes share ONE class c!
+    int y = 0;
+    for (; y + 2 <= h; y += 2) {
+        const int16_t* r0 = brow(p[pi], W, b, y);
+        const int16_t* r1 = brow(p[pi], W, b, y + 1);
+        const uint8_t* kr = kcp.data() + size_t(std::min(y >> 1, ph - 1)) * pw;
+        int x = 0;
+        for (; x + 2 <= w; x += 2) {
+            const uint8_t c = kr[std::min(x >> 1, pw - 1)];
+            z[k] = zz16(r0[x]);     kc[k] = c; ++k;
+            z[k] = zz16(r0[x + 1]); kc[k] = c; ++k;
+            z[k] = zz16(r1[x]);     kc[k] = c; ++k;
+            z[k] = zz16(r1[x + 1]); kc[k] = c; ++k;
+        }
+        if (x < w) {
+            const uint8_t c = kr[std::min(x >> 1, pw - 1)];
+            z[k] = zz16(r0[x]); kc[k] = c; ++k;
+            z[k] = zz16(r1[x]); kc[k] = c; ++k;
+        }
+    }
+    if (y < h) {
+        const int16_t* r0 = brow(p[pi], W, b, y);
+        const uint8_t* kr = kcp.data() + size_t(std::min(y >> 1, ph - 1)) * pw;
+        for (int x = 0; x < w; x++) { z[k] = zz16(r0[x]); kc[k] = kr[std::min(x >> 1, pw - 1)]; ++k; }
+    }
+    if (n < 4) { o.u8(0); o.raw(z.data(), n * 2); return; }
+    size_t ne = 0; for (size_t i = 0; i < n; ++i) ne += z[i] >= 1023;
+    o.var(ne); if (ne) for (size_t i = 0; i < n; ++i) if (z[i] >= 1023) { o.var(z[i] - 1023u); z[i] = 1023; }
+    enc_ctxsw_stream(o, z.data(), kc.data(), n, nc, t);
+}
+
+static void dec_quadctx_sw(In& in, int16_t* const p[3], int pi, int W, int H, const std::vector<BandIP>& bs, size_t bi) {
+    const BandIP& b = bs[bi]; const int w = b.w, h = b.h; const size_t n = (size_t)w * h; const int nc = prectx_nc(n);
+    int16_t* P = p[pi];
+    if (n < 4) {
+        if (in.u8() != 0) throw std::runtime_error("quad raw");
+        const uint8_t* q = in.take(n * 2);
+        size_t k = 0;
+        for (int y = 0; y < h; y++) { int16_t* r = brow(P, W, b, y); for (int x = 0; x < w; x++) { uint16_t v; memcpy(&v, q + 2 * k++, 2); r[x] = unzz16(v); } }
+        return;
+    }
+    size_t ne = in.var(); if (ne > n) throw std::runtime_error("escapes");
+    thread_local std::vector<uint32_t> ex; ex.resize(ne);
+    for (auto& e : ex) { e = uint32_t(in.var()); if (e + 1023u > 65535u) throw std::runtime_error("escape value"); }
+    size_t je = 0;
+    thread_local CtxDec d; thread_local std::vector<uint8_t> kcp;
+    int pw = 0, ph = 0;
+    fill_par_kc(P, W, H, pi, bs, bi, nc, kcp, pw, ph);
+    dec_ctxsw_init_unzz(in, d, nc);
+
+    uint32_t L0 = d.st[0], L1 = d.st[1], L2 = d.st[2], L3 = d.st[3];
+    BIT_DStream_t bd = d.bd;
+    const uint32_t* const* TT = d.T;
+    size_t pos = 0;
+
+    auto dec_one = [&](uint32_t& Lk, const uint32_t* T) __attribute__((always_inline)) -> int16_t {
+        const uint32_t e = T[Lk];
+        Lk = (e & 0xffffu) + uint32_t(BIT_readBits(&bd, (e >> 16) & 15));
+        int16_t val = int16_t(int32_t(e) >> 20);
+        if (__builtin_expect(val == -512 && je < ne, 0)) val = unzz16(uint16_t(1023 + ex[je++]));
+        return val;
+    };
+
+    int y = 0;
+    const int q_even_w = (w & ~1);
+    for (; y + 2 <= h; y += 2) {
+        int16_t* r0 = brow(P, W, b, y);
+        int16_t* r1 = brow(P, W, b, y + 1);
+        const uint8_t* kr = kcp.data() + size_t(std::min(y >> 1, ph - 1)) * pw;
+        int x = 0;
+        if ((pos & 3) == 0) {
+            // Fast path: 4 corners of 2x2 quad decoded from ONE shared table pointer T!
+            const int lim_x = std::min(q_even_w, pw * 2);
+            for (; x < lim_x; x += 2) {
+                BIT_reloadDStream(&bd);
+                const uint32_t* T = TT[kr[x >> 1]];
+                const uint32_t e0 = T[L0], e1 = T[L1], e2 = T[L2], e3 = T[L3];
+                L0 = (e0 & 0xffffu) + uint32_t(BIT_readBits(&bd, (e0 >> 16) & 15));
+                L1 = (e1 & 0xffffu) + uint32_t(BIT_readBits(&bd, (e1 >> 16) & 15));
+                L2 = (e2 & 0xffffu) + uint32_t(BIT_readBits(&bd, (e2 >> 16) & 15));
+                L3 = (e3 & 0xffffu) + uint32_t(BIT_readBits(&bd, (e3 >> 16) & 15));
+                r0[x]     = int16_t(int32_t(e0) >> 20);
+                r0[x + 1] = int16_t(int32_t(e1) >> 20);
+                r1[x]     = int16_t(int32_t(e2) >> 20);
+                r1[x + 1] = int16_t(int32_t(e3) >> 20);
+            }
+            if (__builtin_expect(je < ne, 0)) {
+                for (int xi = 0; xi < x; xi++) {
+                    if (r0[xi] == -512 && je < ne) r0[xi] = unzz16(uint16_t(1023 + ex[je++]));
+                    if (r1[xi] == -512 && je < ne) r1[xi] = unzz16(uint16_t(1023 + ex[je++]));
+                }
+            }
+            pos += size_t(x) * 2;
+        }
+        // Remaining even quads (if w > 2*pw or pos%4 != 0) + odd last column
+        uint32_t* Ls[4] = {&L0, &L1, &L2, &L3};
+        for (; x + 2 <= w; x += 2) {
+            const uint32_t* T = TT[kr[std::min(x >> 1, pw - 1)]];
+            BIT_reloadDStream(&bd);
+            r0[x]     = dec_one(*Ls[pos & 3], T); ++pos;
+            r0[x + 1] = dec_one(*Ls[pos & 3], T); ++pos;
+            r1[x]     = dec_one(*Ls[pos & 3], T); ++pos;
+            r1[x + 1] = dec_one(*Ls[pos & 3], T); ++pos;
+        }
+        if (x < w) {
+            const uint32_t* T = TT[kr[std::min(x >> 1, pw - 1)]];
+            BIT_reloadDStream(&bd);
+            r0[x] = dec_one(*Ls[pos & 3], T); ++pos;
+            r1[x] = dec_one(*Ls[pos & 3], T); ++pos;
+        }
+    }
+    if (y < h) {
+        int16_t* r0 = brow(P, W, b, y);
+        const uint8_t* kr = kcp.data() + size_t(std::min(y >> 1, ph - 1)) * pw;
+        uint32_t* Ls[4] = {&L0, &L1, &L2, &L3};
+        for (int x = 0; x < w; x++) {
+            BIT_reloadDStream(&bd);
+            r0[x] = dec_one(*Ls[pos & 3], TT[kr[std::min(x >> 1, pw - 1)]]); ++pos;
+        }
+    }
+    if (je != ne) throw std::runtime_error("quad escape count");
+}
+
+
 static void enc_prectx_sw(Out& o, int16_t* const p[3], int pi, int W, int H, const std::vector<BandIP>& bs, size_t bi, std::vector<uint8_t>& t) {
     const BandIP& b = bs[bi]; const size_t n = (size_t)b.w * b.h; const int nc = prectx_nc(n);
     thread_local std::vector<uint16_t> z; thread_local std::vector<uint8_t> kc; ParCache& pc = g_pc; z.resize(n); kc.resize(n + 32);
@@ -1181,6 +1363,7 @@ static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<ui
         else if (fastrice_band(b, bi)) { if (g_fastrice == 1) enc_fastrice(o, p, int(pi), W, H, bs, bi); else enc_hybrid(o, p, int(pi), W, H, bs, bi, t); continue; }
         else if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; enc_rice(o, P, W, bs, bi, kc, t); continue; }
         else if (joint) continue;                                        // detail bands: jointly below
+        else if (ctx_band(bi) && g_quadctx) { enc_quadctx_sw(o, p, int(pi), W, H, bs, bi, t); continue; }
         else if (ctx_band(bi) && g_prectx && g_ctxsw) { enc_prectx_sw(o, p, int(pi), W, H, bs, bi, t); continue; }
         else if (ctx_band(bi) && g_prectx) { thread_local CtxBuf cb; enc_prectx_cs(o, p, int(pi), W, bs, bi, cb, t); continue; }
         else if (ctx_band(bi) && g_ctxsw) { enc_ctxsw(o, P, W, bs, bi, t); continue; }
@@ -1197,6 +1380,7 @@ static void dec_planes(In& in, int16_t* const p[3], int W, int H, std::vector<ui
         if (joint && bi > 0 && !rice_band(b, bi)) continue;
         if (fastrice_band(b, bi)) { if (g_fastrice == 1) dec_fastrice(in, p, pi, W, H, bs, bi); else dec_hybrid(in, p, pi, W, H, bs, bi); continue; }
         if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; double tf = now(); dec_rice(in, P, W, bs, bi, kc); g_tf += now() - tf; continue; }
+        if (ctx_band(bi) && g_quadctx) { dec_quadctx_sw(in, p, pi, W, H, bs, bi); continue; }
         if (ctx_band(bi) && g_prectx && g_ctxsw) { dec_prectx_sw(in, p, pi, W, H, bs, bi); continue; }
         if (ctx_band(bi) && g_prectx) { thread_local CtxBuf cb; dec_prectx_cs(in, p, pi, W, bs, bi, cb); continue; }
         if (ctx_band(bi) && g_ctxsw) { dec_ctxsw(in, P, W, bs, bi); continue; }
