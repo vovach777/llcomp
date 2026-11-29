@@ -36,44 +36,45 @@ def decompose(v):
         out.append((HLv.T, LHv.T, HHv.T)); cur = LL.T
     return cur, out
 
-rows = []; T = {}
-x16 = sys.argv[2] if len(sys.argv) > 2 else None; checked = 0
-for fn in sorted(glob.glob(sys.argv[1] + '/*.bin')):
-    name = os.path.basename(fn)[:-4]
-    hd = np.fromfile(fn, dtype=np.int32, count=2); W, H = int(hd[0]), int(hd[1])
-    pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W); lw, lh = levels(W, H, 128); L = len(lw) - 1
-    if x16:
-        p16 = np.fromfile(os.path.join(x16, name + '.bin'), dtype=np.int16, offset=8).reshape(3, H, W); lw6, lh6 = levels(W, H, 16)
-    med = 0.0; depth = {}; n = 0
-    for p in range(3):
-        ll = bands(pl[p], W, lw, lh)[0][(L + 1, 0)].astype(np.int64); n = ll.size
-        med += H0(zz(med_res(ll)).ravel())
-        top, det = decompose(ll)
-        if x16:   # codec's own levels below LL 128: L+1 .. 6
-            B6, L6 = bands(p16[p], W, lw6, lh6)
-            for k, (hl, lh_, hh) in enumerate(det):
-                lev = L + 1 + k
-                if lev > L6: break
-                for b, arr in ((1, hl), (2, lh_), (3, hh)):
-                    assert np.array_equal(B6[(lev, b)], arr), (name, p, lev, b); checked += 1
-        # entropy for every depth d (d levels of 5/3 on the thumbnail, then MED on what is left)
-        cur = ll; acc = 0.0
-        depth[0] = depth.get(0, 0) + H0(zz(med_res(ll)).ravel())
-        for d, (hl, lh_, hh) in enumerate(det, 1):
-            acc += sum(H0(zz(a).ravel()) for a in (hl, lh_, hh) if a.size)
-            L_, Hh = lift1d(cur); cur = lift1d(L_.T)[0].T
-            depth[d] = depth.get(d, 0) + acc + (H0(zz(med_res(cur)).ravel()) if cur.size > 1 else 16)
-    full = max(depth); rows.append((name, ll.shape, med, depth[full], full, depth, n))
-print('| картинка | миниатюра | MED, байт | 5/3 полное, байт | уровней | 5/3 к MED | лучшая глубина |')
-print('|---|---|---|---|---|---|---|')
-S = {}
-for name, sh, med, full_b, full, depth, n in rows:
-    best = min(depth, key=depth.get)
-    print('| %s | %d×%d | %.0f | %.0f | %d | %+.1f%% | %d (%+.1f%%) |' % (name, sh[1], sh[0], med / 8, full_b / 8, full, 100 * (full_b / med - 1), best, 100 * (depth[best] / med - 1)))
-    for d in range(0, 12): S[d] = S.get(d, 0) + depth[min(d, full)]
-m0 = S[0]
-print('\nвсего по глубине (уровней 5/3 на миниатюре, остаток MED):')
-for d in sorted(S):
-    if d > max(r[4] for r in rows): break
-    print('  %d: %.0f байт (%+.2f%%)' % (d, S[d] / 8, 100 * (S[d] / m0 - 1)))
-if x16: print('проверка против кодека: %d полос совпали' % checked)
+if __name__ == '__main__':
+    rows = []; T = {}
+    x16 = sys.argv[2] if len(sys.argv) > 2 else None; checked = 0
+    for fn in sorted(glob.glob(sys.argv[1] + '/*.bin')):
+        name = os.path.basename(fn)[:-4]
+        hd = np.fromfile(fn, dtype=np.int32, count=2); W, H = int(hd[0]), int(hd[1])
+        pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W); lw, lh = levels(W, H, 128); L = len(lw) - 1
+        if x16:
+            p16 = np.fromfile(os.path.join(x16, name + '.bin'), dtype=np.int16, offset=8).reshape(3, H, W); lw6, lh6 = levels(W, H, 16)
+        med = 0.0; depth = {}; n = 0
+        for p in range(3):
+            ll = bands(pl[p], W, lw, lh)[0][(L + 1, 0)].astype(np.int64); n = ll.size
+            med += H0(zz(med_res(ll)).ravel())
+            top, det = decompose(ll)
+            if x16:   # codec's own levels below LL 128: L+1 .. 6
+                B6, L6 = bands(p16[p], W, lw6, lh6)
+                for k, (hl, lh_, hh) in enumerate(det):
+                    lev = L + 1 + k
+                    if lev > L6: break
+                    for b, arr in ((1, hl), (2, lh_), (3, hh)):
+                        assert np.array_equal(B6[(lev, b)], arr), (name, p, lev, b); checked += 1
+            # entropy for every depth d (d levels of 5/3 on the thumbnail, then MED on what is left)
+            cur = ll; acc = 0.0
+            depth[0] = depth.get(0, 0) + H0(zz(med_res(ll)).ravel())
+            for d, (hl, lh_, hh) in enumerate(det, 1):
+                acc += sum(H0(zz(a).ravel()) for a in (hl, lh_, hh) if a.size)
+                L_, Hh = lift1d(cur); cur = lift1d(L_.T)[0].T
+                depth[d] = depth.get(d, 0) + acc + (H0(zz(med_res(cur)).ravel()) if cur.size > 1 else 16)
+        full = max(depth); rows.append((name, ll.shape, med, depth[full], full, depth, n))
+    print('| картинка | миниатюра | MED, байт | 5/3 полное, байт | уровней | 5/3 к MED | лучшая глубина |')
+    print('|---|---|---|---|---|---|---|')
+    S = {}
+    for name, sh, med, full_b, full, depth, n in rows:
+        best = min(depth, key=depth.get)
+        print('| %s | %d×%d | %.0f | %.0f | %d | %+.1f%% | %d (%+.1f%%) |' % (name, sh[1], sh[0], med / 8, full_b / 8, full, 100 * (full_b / med - 1), best, 100 * (depth[best] / med - 1)))
+        for d in range(0, 12): S[d] = S.get(d, 0) + depth[min(d, full)]
+    m0 = S[0]
+    print('\nвсего по глубине (уровней 5/3 на миниатюре, остаток MED):')
+    for d in sorted(S):
+        if d > max(r[4] for r in rows): break
+        print('  %d: %.0f байт (%+.2f%%)' % (d, S[d] / 8, 100 * (S[d] / m0 - 1)))
+    if x16: print('проверка против кодека: %d полос совпали' % checked)
