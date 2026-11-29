@@ -24,26 +24,6 @@ def bits(v, lift):
         lev.append(sum(H0(zz(a).ravel()) for a in (HL, LH, HH) if a.size))
     return lev, cur.size * 16
 
-T = {'5/3': [0] * 8, 'haar': [0] * 8}; tot = {'5/3': 0, 'haar': 0}; rows = []
-for fn in sorted(glob.glob(sys.argv[1] + '/*.bin')):
-    name = fn.split('/')[-1][:-4]
-    hd = np.fromfile(fn, dtype=np.int32, count=2); W, H = int(hd[0]), int(hd[1])
-    pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W); lw, lh = levels(W, H, MINS); L = len(lw) - 1
-    r = {'5/3': 0, 'haar': 0}
-    for p in range(3):
-        ll = bands(pl[p], W, lw, lh)[0][(L + 1, 0)].astype(np.int64)
-        s, d = haar(ll); assert np.array_equal(ihaar(s, d), ll)
-        for k, f in (('5/3', lift1d), ('haar', haar)):
-            lev, last = bits(ll, f); r[k] += sum(lev) + last
-            for i, b in enumerate(lev): T[k][i] += b
-    rows.append((name, r)); tot['5/3'] += r['5/3']; tot['haar'] += r['haar']
-print('| картинка | 5/3, байт | Haar, байт | Haar к 5/3 |'); print('|---|---|---|---|')
-for n, r in rows: print('| %s | %.0f | %.0f | %+.1f%% |' % (n, r['5/3'] / 8, r['haar'] / 8, 100 * (r['haar'] / r['5/3'] - 1)))
-print('| **всего** | **%.0f** | **%.0f** | **%+.2f%%** |' % (tot['5/3'] / 8, tot['haar'] / 8, 100 * (tot['haar'] / tot['5/3'] - 1)))
-print(); print('| уровень (1 = мелкий) | 5/3, байт | Haar, байт | Haar к 5/3 |'); print('|---|---|---|---|')
-for i in range(7):
-    if T['5/3'][i]: print('| %d | %.0f | %.0f | %+.1f%% |' % (i + 1, T['5/3'][i] / 8, T['haar'][i] / 8, 100 * (T['haar'][i] / T['5/3'][i] - 1)))
-
 # hybrid: 5/3 for the first k levels, Haar below
 def bits_mix(v, k):
     cur = v.astype(np.int64); tot = 0.0; l = 0
@@ -52,11 +32,32 @@ def bits_mix(v, k):
         L, Hh = f(cur); LL, LH = f(L.T); HL, HH = f(Hh.T); cur = LL.T; l += 1
         tot += sum(H0(zz(a).ravel()) for a in (HL, LH, HH) if a.size)
     return tot + cur.size * 16
-print(); print('| 5/3 на первых k уровнях, дальше Haar | байт | к 5/3 полному |'); print('|---|---|---|')
-for k in range(0, 5):
-    t = 0.0
+if __name__ == '__main__':
+    T = {'5/3': [0] * 8, 'haar': [0] * 8}; tot = {'5/3': 0, 'haar': 0}; rows = []
     for fn in sorted(glob.glob(sys.argv[1] + '/*.bin')):
+        name = fn.split('/')[-1][:-4]
         hd = np.fromfile(fn, dtype=np.int32, count=2); W, H = int(hd[0]), int(hd[1])
         pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W); lw, lh = levels(W, H, MINS); L = len(lw) - 1
-        for p in range(3): t += bits_mix(bands(pl[p], W, lw, lh)[0][(L + 1, 0)], k)
-    print('| k = %d | %.0f | %+.2f%% |' % (k, t / 8, 100 * (t / tot['5/3'] - 1)))
+        r = {'5/3': 0, 'haar': 0}
+        for p in range(3):
+            ll = bands(pl[p], W, lw, lh)[0][(L + 1, 0)].astype(np.int64)
+            s, d = haar(ll); assert np.array_equal(ihaar(s, d), ll)
+            for k, f in (('5/3', lift1d), ('haar', haar)):
+                lev, last = bits(ll, f); r[k] += sum(lev) + last
+                for i, b in enumerate(lev): T[k][i] += b
+        rows.append((name, r)); tot['5/3'] += r['5/3']; tot['haar'] += r['haar']
+    print('| картинка | 5/3, байт | Haar, байт | Haar к 5/3 |'); print('|---|---|---|---|')
+    for n, r in rows: print('| %s | %.0f | %.0f | %+.1f%% |' % (n, r['5/3'] / 8, r['haar'] / 8, 100 * (r['haar'] / r['5/3'] - 1)))
+    print('| **всего** | **%.0f** | **%.0f** | **%+.2f%%** |' % (tot['5/3'] / 8, tot['haar'] / 8, 100 * (tot['haar'] / tot['5/3'] - 1)))
+    print(); print('| уровень (1 = мелкий) | 5/3, байт | Haar, байт | Haar к 5/3 |'); print('|---|---|---|---|')
+    for i in range(7):
+        if T['5/3'][i]: print('| %d | %.0f | %.0f | %+.1f%% |' % (i + 1, T['5/3'][i] / 8, T['haar'][i] / 8, 100 * (T['haar'][i] / T['5/3'][i] - 1)))
+
+    print(); print('| 5/3 на первых k уровнях, дальше Haar | байт | к 5/3 полному |'); print('|---|---|---|')
+    for k in range(0, 5):
+        t = 0.0
+        for fn in sorted(glob.glob(sys.argv[1] + '/*.bin')):
+            hd = np.fromfile(fn, dtype=np.int32, count=2); W, H = int(hd[0]), int(hd[1])
+            pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W); lw, lh = levels(W, H, MINS); L = len(lw) - 1
+            for p in range(3): t += bits_mix(bands(pl[p], W, lw, lh)[0][(L + 1, 0)], k)
+        print('| k = %d | %.0f | %+.2f%% |' % (k, t / 8, 100 * (t / tot['5/3'] - 1)))
