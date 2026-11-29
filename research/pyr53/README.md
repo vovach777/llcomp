@@ -384,6 +384,34 @@ Default vs .pln: from −6.48% (noah-basle-25980) to +7.25% (ezra-jeffrey-87323)
 Rejected by Argon (12 CLIC): QUADCTX=2 (17-symbol FSE + raw Rice mantissas) −1.08…−1.35% at 93–97 MP/s;
 QUADCTX=3 (256-symbol quad alphabet) 61–72 MP/s; QUADCTX=4 (zero mask) −0.04…−0.14% for −13…−38% decode.
 
+## Why the pyramid runs to the end (LL ≤ 64) and LL is not handed to a strong DPCM coder (`ll_stop.py`, 29.11)
+
+Question (Vladimir): stop the 5/3 at some level and code that LL with our best per-pixel coder instead of more levels?
+Codec at the default (QUADCTX), 12 CLIC, MINS = stop when the short side of LL ≤ MINS; the LL is coded now by MED +
+one FSE4 table. `ll_stop.py` takes the XDUMP planes at the same MINS and prices that LL under JPEG-LS (LOCO-I regular
+mode: MED + 365 gradient contexts + bias cancellation + adaptive Golomb, real bits) as the strong DPCM; calibration:
+on the full image it gives 33 153 268 B = +0.21% vs J2K, where PALIC-2 is (+0.01% vs J2K on CLIC train 59).
+`loco0` = the same contexts with free static per-context tables (ideal, optimistic bound).
+
+| MINS (levels) | LL share | codec as is | LL by JPEG-LS | LL by ideal loco0 |
+|---|---|---|---|---|
+| 64 (5, default) | 0.2% | 32 712 385 (0) | — | — |
+| 128 (4) | 0.7% | +0.06% | +0.04% | −0.13% |
+| 256 (3) | 2.8% | +0.52% | +0.35% | +0.05% |
+| 512 (2) | 10% | +2.79% | +2.02% | +1.47% |
+| no pyramid (0) | 100% | +8.66% | +1.35% | −3.40% |
+
+- A realistic strong DPCM saves 2–8% of the LL bits over MED + one table (Y 0.7 → 8.8%, chroma 3 → 6% as the LL gets
+  larger), while each level we skip makes the LL 4× bigger and its pixels 2^k apart (MED residual of Y: 6.06 b/px at
+  LL 128, 5.79 at 256, 5.42 at 512, 4.15 full). The detail levels with QUADCTX cost less than what the DPCM saves on
+  the bigger LL at every depth: stopping early always loses.
+- At the default depth the LL is 0.2% of the file: even a free LL coder would win ≤ 0.2%. The LL coder does not matter.
+- Speed goes the same way: the LL is the scalar part (decode 130 MP/s at MINS 64, 115 at 512, 52 with no pyramid).
+- Only the ideal static bound on the full image (no pyramid, free per-context tables, i.e. a CALIC-class adaptive
+  arithmetic coder after learning) is below the pyramid (−3.4%). That is not measured with a real coder and would be a
+  serial per-pixel arithmetic coder, far from our speed target; noted as the one direction where per-pixel coding is
+  not dominated.
+
 ## Next
 
 - Header: small images still pay ~1% for 64 tables; fewer classes for small images, or PALIC-style windows.
