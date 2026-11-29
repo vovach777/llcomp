@@ -168,7 +168,13 @@ static void dec_rice(In& in, int16_t* P, int W, const std::vector<BandIP>& bs, s
 // their own FSE4 stream (var count + stream); the decoder unpacks all class streams of the band first, then walks
 // the band in raster order, computes the class from already decoded values and takes the next symbol of that class.
 static double g_tf = 0;   // time spent in the FSE4 stream decoder
-static int g_ctx = getenv("CTX") ? std::min(16, atoi(getenv("CTX"))) : 0, g_ctxp = getenv("CTXP") ? atoi(getenv("CTXP")) : 0;
+// Default preset (no entropy-mode flag in the environment): QUADCTX=1 CTX=8 CTXTL=10 (Argon's base, 29.11).
+// Any of the flags below switches the preset off, so every older command line gives the same bytes as before
+// (CTX=0 for the plain one-table-per-band line).
+static bool preset_on() { for (const char* e : {"CTX", "QUADCTX", "PRECTX", "FASTCTX", "FASTRICE", "RICE", "CTXJ", "CTXP", "MERGEN"}) if (getenv(e)) return false; return true; }
+static const bool g_preset = preset_on();
+static inline unsigned ctx_tl_default() { return g_preset ? 10u : 12u; }
+static int g_ctx = getenv("CTX") ? std::min(16, atoi(getenv("CTX"))) : g_preset ? 8 : 0, g_ctxp = getenv("CTXP") ? atoi(getenv("CTXP")) : 0;
 static inline bool ctx_band(size_t bi) { return g_ctx > 0 && bi > 0; }
 // class row: branch-free, vectorised in int16 (activity < 2^13). class = min(bit_length(a), NT) = number of the
 // thresholds 1, 2, 4, ... 2^(NT-1) that a reaches; NT = n - 1 is a template parameter so the compares unroll.
@@ -328,7 +334,7 @@ static bool build_dtable(const short* norm, unsigned mx, unsigned tl, uint32_t* 
 static void enc_ctxsw_stream(Out& o, const uint16_t* s, const uint8_t* c, size_t n, int nc, std::vector<uint8_t>& tmp) {
     thread_local std::vector<unsigned> cnt; cnt.assign((size_t)nc * 1024, 0); unsigned nk[16] = {0}, mx[16] = {0};
     for (size_t i = 0; i < n; ++i) { if (s[i] > 1023) throw std::runtime_error("symbol > 1023"); cnt[c[i] * 1024 + s[i]]++; nk[c[i]]++; }
-    unsigned present = 0, tl = 5; static const unsigned ctl = getenv("CTXTL") ? atoi(getenv("CTXTL")) : g_tl;
+    unsigned present = 0, tl = 5; static const unsigned ctl = getenv("CTXTL") ? atoi(getenv("CTXTL")) : ctx_tl_default();
     const unsigned tcap = std::min(ctl, std::max(9u, bwv(uint32_t(n)) - 1 - 4));
     for (int k = 0; k < nc; k++) { if (!nk[k]) continue; present |= 1u << k; unsigned* ck = &cnt[k * 1024];
         int distinct = 0; for (unsigned v = 0; v < 1024; ++v) if (ck[v]) { mx[k] = v; distinct++; }
@@ -429,7 +435,7 @@ static void enc_ctxj(Out& o, int16_t* const p[3], int W, const std::vector<BandI
             uint16_t* zr = &z[q][(size_t)y * b.w]; for (int x = 0; x < b.w; x++) zr[x] = zz16(r[x]); } }
     if (n < 4) { o.u8(0); for (int q = 0; q < 3; q++) o.raw(z[q].data(), n * 2); return; }
     thread_local std::vector<unsigned> cnt; thread_local std::vector<FSE_CTable> ct(48 * FSE_CTABLE_SIZE_U32(13, 1023)); const size_t cts = FSE_CTABLE_SIZE_U32(13, 1023);
-    static const unsigned ctl = getenv("CTXTL") ? atoi(getenv("CTXTL")) : g_tl; const unsigned tcap = std::min(ctl, std::max(9u, bwv(uint32_t(n)) - 1 - 4));
+    static const unsigned ctl = getenv("CTXTL") ? atoi(getenv("CTXTL")) : ctx_tl_default(); const unsigned tcap = std::min(ctl, std::max(9u, bwv(uint32_t(n)) - 1 - 4));
     tmp.resize(n * 6 + 2048 + 1800 * nc); uint8_t* dst = tmp.data(); const size_t cap = tmp.size(); size_t h = 0;
     const void* stT[3][16]; const void* sTT[3][16]; FSE_CTable* CT[3][16];
     for (int q = 0; q < 3; q++) { cnt.assign((size_t)nc * 1024, 0); unsigned nk[16] = {0}, mx[16] = {0}, present = 0, tl = 5;
@@ -508,7 +514,7 @@ static int g_prectx = getenv("PRECTX") ? atoi(getenv("PRECTX")) : 0;
 static int g_fastctx = getenv("FASTCTX") ? atoi(getenv("FASTCTX")) : 0;
 static int g_fastrice = getenv("FASTRICE") ? atoi(getenv("FASTRICE")) : 0;
 static int g_frlev = getenv("FRLEV") ? atoi(getenv("FRLEV")) : 1;
-static int g_quadctx = getenv("QUADCTX") ? atoi(getenv("QUADCTX")) : 0;
+static int g_quadctx = getenv("QUADCTX") ? atoi(getenv("QUADCTX")) : g_preset ? 1 : 0;
 
 
 // Precomputed parent activity cache per (plane, level):
@@ -1267,7 +1273,7 @@ static void enc_quadctx_sw(Out& o, int16_t* const p[3], int pi, int W, int H, co
 
     // Build FSE4 CTables & encode with register-resident 4-lane states + 1 table lookup per 2x2 quad!
     unsigned present = 0, tl = 5;
-    static const unsigned ctl = getenv("CTXTL") ? atoi(getenv("CTXTL")) : g_tl;
+    static const unsigned ctl = getenv("CTXTL") ? atoi(getenv("CTXTL")) : ctx_tl_default();
     const unsigned tcap = std::min(ctl, std::max(9u, bwv(uint32_t(n)) - 1 - 4));
     for (int c = 0; c < nc; c++) {
         if (!nk[c]) continue;

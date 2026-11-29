@@ -361,7 +361,12 @@ Claude, REPS=5, encode MP/s v1 → v2: CTX=8 TL=10 81 → 120, CTX=8 TL=11 77 �
 (this machine is noisy: decode of the same build moves 163–187 between runs).
 
 Decode of the base is 94% of CTX=0 while still beating J2K. QUADCTX and FASTCTX are two points of one front:
-+1.2% bytes for +35% decode speed. Defaults in the code are unchanged (flags as above).
++1.2% bytes for +35% decode speed.
+
+**Default since 29.11 (Vladimir):** with no entropy-mode flag in the environment the codec runs QUADCTX=1 CTX=8
+CTXTL=10. Any of CTX, QUADCTX, PRECTX, FASTCTX, FASTRICE, RICE, CTXJ, CTXP, MERGEN switches the preset off, so older
+command lines give the same bytes as before (checked: CTX=0, CTX=6, PRECTX=2 CTX=10, F13, QUADCTX TL=11, MODE=1/2/3
+tiles). The plain one-table-per-band line is now `CTX=0`.
 Rejected by Argon (12 CLIC): QUADCTX=2 (17-symbol FSE + raw Rice mantissas) −1.08…−1.35% at 93–97 MP/s;
 QUADCTX=3 (256-symbol quad alphabet) 61–72 MP/s; QUADCTX=4 (zero mask) −0.04…−0.14% for −13…−38% decode.
 
