@@ -21,26 +21,27 @@ def depth_curve(v, lift):
         out.append(acc + (H0(zz(med_res(cur)).ravel()) if cur.size > 1 else 16)); lo, hi = min(lo, cur.min()), max(hi, cur.max())
     return out, lo, hi
 
-S = {'5/3': [], 'no update': []}; per = []; rng = {}
-for fn in sorted(glob.glob(sys.argv[1] + '/*.bin')):
-    name = fn.split('/')[-1][:-4]
-    hd = np.fromfile(fn, dtype=np.int32, count=2); W, H = int(hd[0]), int(hd[1])
-    pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W); lw, lh = levels(W, H, 128); L = len(lw) - 1
-    row = {}
-    for p in range(3):
-        ll = bands(pl[p], W, lw, lh)[0][(L + 1, 0)]
-        for k, f in (('5/3', lift1d), ('no update', lift1d_p)):
-            c, lo, hi = depth_curve(ll, f); S[k].append(c); row[k] = row.get(k, 0) + c[-1]; row['med'] = row.get('med', 0) + (c[0] if k == '5/3' else 0)
-            r = rng.setdefault((k, 'YUV'[p]), [1e9, -1e9]); r[0] = min(r[0], lo); r[1] = max(r[1], hi)
-    per.append((name, row))
-def total(curves, d): return sum(c[min(d, len(c) - 1)] for c in curves)
-m = total(S['5/3'], 0)
-print('| уровней | 5/3 | без update |'); print('|---|---|---|')
-for d in range(0, 8):
-    a, b = total(S['5/3'], d), total(S['no update'], d)
-    print('| %d | %.0f (%+.2f%%) | %.0f (%+.2f%%) |' % (d, a / 8, 100 * (a / m - 1), b / 8, 100 * (b / m - 1)))
-print()
-print('| картинка | MED | 5/3 полное | без update полное |'); print('|---|---|---|---|')
-for name, r in per: print('| %s | %.0f | %+.1f%% | %+.1f%% |' % (name, r['med'] / 8, 100 * (r['5/3'] / r['med'] - 1), 100 * (r['no update'] / r['med'] - 1)))
-print()
-for (k, p), (lo, hi) in sorted(rng.items()): print('диапазон низких полос %-9s %s: %d..%d' % (k, p, lo, hi))
+if __name__ == '__main__':
+    S = {'5/3': [], 'no update': []}; per = []; rng = {}
+    for fn in sorted(glob.glob(sys.argv[1] + '/*.bin')):
+        name = fn.split('/')[-1][:-4]
+        hd = np.fromfile(fn, dtype=np.int32, count=2); W, H = int(hd[0]), int(hd[1])
+        pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W); lw, lh = levels(W, H, 128); L = len(lw) - 1
+        row = {}
+        for p in range(3):
+            ll = bands(pl[p], W, lw, lh)[0][(L + 1, 0)]
+            for k, f in (('5/3', lift1d), ('no update', lift1d_p)):
+                c, lo, hi = depth_curve(ll, f); S[k].append(c); row[k] = row.get(k, 0) + c[-1]; row['med'] = row.get('med', 0) + (c[0] if k == '5/3' else 0)
+                r = rng.setdefault((k, 'YUV'[p]), [1e9, -1e9]); r[0] = min(r[0], lo); r[1] = max(r[1], hi)
+        per.append((name, row))
+    def total(curves, d): return sum(c[min(d, len(c) - 1)] for c in curves)
+    m = total(S['5/3'], 0)
+    print('| уровней | 5/3 | без update |'); print('|---|---|---|')
+    for d in range(0, 8):
+        a, b = total(S['5/3'], d), total(S['no update'], d)
+        print('| %d | %.0f (%+.2f%%) | %.0f (%+.2f%%) |' % (d, a / 8, 100 * (a / m - 1), b / 8, 100 * (b / m - 1)))
+    print()
+    print('| картинка | MED | 5/3 полное | без update полное |'); print('|---|---|---|---|')
+    for name, r in per: print('| %s | %.0f | %+.1f%% | %+.1f%% |' % (name, r['med'] / 8, 100 * (r['5/3'] / r['med'] - 1), 100 * (r['no update'] / r['med'] - 1)))
+    print()
+    for (k, p), (lo, hi) in sorted(rng.items()): print('диапазон низких полос %-9s %s: %d..%d' % (k, p, lo, hi))
