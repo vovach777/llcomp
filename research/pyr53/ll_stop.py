@@ -67,20 +67,21 @@ def loco(v):
     for k in np.unique(ctx): st += H0(zr[ctx == k])
     return bits, st
 
-mins = int(sys.argv[1]); tot = {}
-for fn in sorted(glob.glob(sys.argv[2] + '/*.bin')):
-    hd = np.fromfile(fn, dtype=np.int32, count=2); W, H = int(hd[0]), int(hd[1])
-    pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W)
-    lw, lh = levels(W, H, mins)
-    for p in range(3):
-        Bd, L = bands(pl[p], W, lw, lh); ll = Bd[(L + 1, 0)]
-        # med1: same MED as loco without contexts
-        v = ll.astype(np.int64); Pp = np.pad(v, ((1, 0), (1, 1)), mode='edge')
-        a = Pp[1:, :-2].copy(); b = Pp[:-1, 1:-1]; c = Pp[:-1, :-2]; a[:, 0] = b[:, 0]
-        mx = np.maximum(a, b); mn = np.minimum(a, b); med = np.where(c >= mx, mn, np.where(c <= mn, mx, a + b - c))
-        m1 = H0(zz(v - med).ravel()); ad, st = loco(ll)
-        key = 'Y' if p == 0 else 'C'; r = tot.setdefault(key, [0, 0.0, 0.0, 0.0]); r[0] += ll.size; r[1] += m1; r[2] += ad; r[3] += st
-for k, (n, m1, ad, st) in tot.items():
-    print(f"{k} n={n:9d}  med1 {m1/8:11.0f} B ({m1/n:.3f} b/px)  loco {ad/8:11.0f} B ({ad/n:.3f}, {100*(ad/m1-1):+.1f}%)  loco0 {st/8:11.0f} B ({st/n:.3f}, {100*(st/m1-1):+.1f}%)")
-m1 = sum(r[1] for r in tot.values()); ad = sum(r[2] for r in tot.values()); st = sum(r[3] for r in tot.values())
-print(f"ALL med1 {m1/8:.0f} B  loco {ad/8:.0f} B ({100*(ad/m1-1):+.1f}%)  loco0 {st/8:.0f} B ({100*(st/m1-1):+.1f}%)  saving loco {(m1-ad)/8:.0f} B")
+if __name__ == '__main__':
+    mins = int(sys.argv[1]); tot = {}
+    for fn in sorted(glob.glob(sys.argv[2] + '/*.bin')):
+        hd = np.fromfile(fn, dtype=np.int32, count=2); W, H = int(hd[0]), int(hd[1])
+        pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W)
+        lw, lh = levels(W, H, mins)
+        for p in range(3):
+            Bd, L = bands(pl[p], W, lw, lh); ll = Bd[(L + 1, 0)]
+            # med1: same MED as loco without contexts
+            v = ll.astype(np.int64); Pp = np.pad(v, ((1, 0), (1, 1)), mode='edge')
+            a = Pp[1:, :-2].copy(); b = Pp[:-1, 1:-1]; c = Pp[:-1, :-2]; a[:, 0] = b[:, 0]
+            mx = np.maximum(a, b); mn = np.minimum(a, b); med = np.where(c >= mx, mn, np.where(c <= mn, mx, a + b - c))
+            m1 = H0(zz(v - med).ravel()); ad, st = loco(ll)
+            key = 'Y' if p == 0 else 'C'; r = tot.setdefault(key, [0, 0.0, 0.0, 0.0]); r[0] += ll.size; r[1] += m1; r[2] += ad; r[3] += st
+    for k, (n, m1, ad, st) in tot.items():
+        print(f"{k} n={n:9d}  med1 {m1/8:11.0f} B ({m1/n:.3f} b/px)  loco {ad/8:11.0f} B ({ad/n:.3f}, {100*(ad/m1-1):+.1f}%)  loco0 {st/8:11.0f} B ({st/n:.3f}, {100*(st/m1-1):+.1f}%)")
+    m1 = sum(r[1] for r in tot.values()); ad = sum(r[2] for r in tot.values()); st = sum(r[3] for r in tot.values())
+    print(f"ALL med1 {m1/8:.0f} B  loco {ad/8:.0f} B ({100*(ad/m1-1):+.1f}%)  loco0 {st/8:.0f} B ({100*(st/m1-1):+.1f}%)  saving loco {(m1-ad)/8:.0f} B")
