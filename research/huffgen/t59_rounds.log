@@ -1,0 +1,45 @@
+0 PLR-qh1 TOTAL 59 files 8.4607 bpp  enc 157.3 dec 186.9 MB/s  (tile 288)  all ok
+0 PLR-fast TOTAL 59 files 8.4168 bpp  enc 654.9 dec 289.8 MB/s  (tile 288)  all ok
+0 PLR TOTAL 59 files 8.4168 bpp  enc 621.1 dec 278.6 MB/s  (tile 288)  all ok
+0 PLS TOTAL 59 files 8.4155 bpp  enc 583.0 dec 276.3 MB/s  (tile 288)  all ok
+0 PLK TOTAL 59 files 8.4391 bpp  enc 524.2 dec 254.6 MB/s  (tile 288)  all ok
+0 RLK TOTAL 59 files 9.3236 bpp  enc 182.6 dec 112.1 MB/s  (tile 288)  all ok
+0 E6 TOTAL 59 files 8.5670 bpp  enc 142.7 dec 91.8 MB/s  all ok
+0 E7 TOTAL 59 files 8.5878 bpp  enc 125.5 dec 81.8 MB/s  all ok
+0 E8 TOTAL 59 files 8.5528 bpp  enc 128.4 dec 79.0 MB/s  all ok
+0 R8F1 TOTAL 59 files 8.5155 bpp  enc 163.0 dec 171.4 MB/s  all ok
+0 R8F2 TOTAL 59 files 8.5258 bpp  enc 172.6 dec 183.7 MB/s  all ok
+0 R8F3 TOTAL 59 files 8.5145 bpp  enc 133.8 dec 265.0 MB/s  all ok
+0 R8F4 TOTAL 59 files 8.4689 bpp  enc 290.0 dec 271.1 MB/s  all ok
+0 R8F5 TOTAL 59 files 8.4315 bpp  enc 327.8 dec 311.3 MB/s  all ok
+0 pyr53 TOTAL bytes 134290678 px 127901170 enc 106.3 dec 158.3 MP/s all ok
+1 pyr53 TOTAL bytes 134290678 px 127901170 enc 101.6 dec 150.8 MP/s all ok
+1 R8F5 TOTAL 59 files 8.4315 bpp  enc 315.2 dec 302.9 MB/s  all ok
+1 R8F4 TOTAL 59 files 8.4689 bpp  enc 332.2 dec 313.4 MB/s  all ok
+1 R8F3 TOTAL 59 files 8.5145 bpp  enc 131.7 dec 260.3 MB/s  all ok
+1 R8F2 TOTAL 59 files 8.5258 bpp  enc 180.2 dec 200.7 MB/s  all ok
+1 R8F1 TOTAL 59 files 8.5155 bpp  enc 155.1 dec 160.8 MB/s  all ok
+1 E8 TOTAL 59 files 8.5528 bpp  enc 131.7 dec 82.2 MB/s  all ok
+1 E7 TOTAL 59 files 8.5878 bpp  enc 135.2 dec 88.3 MB/s  all ok
+1 E6 TOTAL 59 files 8.5670 bpp  enc 141.2 dec 87.8 MB/s  all ok
+1 RLK TOTAL 59 files 9.3236 bpp  enc 183.5 dec 111.2 MB/s  (tile 288)  all ok
+1 PLK TOTAL 59 files 8.4391 bpp  enc 575.7 dec 269.9 MB/s  (tile 288)  all ok
+1 PLS TOTAL 59 files 8.4155 bpp  enc 590.5 dec 287.8 MB/s  (tile 288)  all ok
+1 PLR TOTAL 59 files 8.4168 bpp  enc 602.6 dec 271.9 MB/s  (tile 288)  all ok
+1 PLR-fast TOTAL 59 files 8.4168 bpp  enc 664.4 dec 297.7 MB/s  (tile 288)  all ok
+1 PLR-qh1 TOTAL 59 files 8.4607 bpp  enc 152.7 dec 179.4 MB/s  (tile 288)  all ok
+2 PLS TOTAL 59 files 8.4155 bpp  enc 593.7 dec 286.0 MB/s  (tile 288)  all ok
+2 R8F2 TOTAL 59 files 8.5258 bpp  enc 182.6 dec 199.9 MB/s  all ok
+2 PLR TOTAL 59 files 8.4168 bpp  enc 678.5 dec 307.7 MB/s  (tile 288)  all ok
+2 R8F1 TOTAL 59 files 8.5155 bpp  enc 167.4 dec 178.4 MB/s  all ok
+2 PLR-fast TOTAL 59 files 8.4168 bpp  enc 590.0 dec 266.7 MB/s  (tile 288)  all ok
+2 E8 TOTAL 59 files 8.5528 bpp  enc 127.9 dec 79.3 MB/s  all ok
+2 PLR-qh1 TOTAL 59 files 8.4607 bpp  enc 157.9 dec 187.0 MB/s  (tile 288)  all ok
+2 E7 TOTAL 59 files 8.5878 bpp  enc 126.6 dec 82.7 MB/s  all ok
+2 pyr53 TOTAL bytes 134290678 px 127901170 enc 99.9 dec 152.5 MP/s all ok
+2 E6 TOTAL 59 files 8.5670 bpp  enc 134.2 dec 84.4 MB/s  all ok
+2 R8F5 TOTAL 59 files 8.4315 bpp  enc 328.5 dec 316.8 MB/s  all ok
+2 RLK TOTAL 59 files 9.3236 bpp  enc 169.3 dec 102.7 MB/s  (tile 288)  all ok
+2 R8F4 TOTAL 59 files 8.4689 bpp  enc 283.4 dec 269.5 MB/s  all ok
+2 PLK TOTAL 59 files 8.4391 bpp  enc 538.6 dec 259.0 MB/s  (tile 288)  all ok
+2 R8F3 TOTAL 59 files 8.5145 bpp  enc 134.5 dec 259.9 MB/s  all ok
