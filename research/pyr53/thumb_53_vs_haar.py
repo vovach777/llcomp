@@ -1,10 +1,11 @@
 # LL 128 thumbnail, full decomposition: 5/3 vs integer Haar (S-transform: d = odd - even, s = even + (d >> 1);
 # odd length: the last even sample passes to the low band). Ideal order-0 entropy, one table per subband per plane,
 # no headers; the last 1-pixel LL as 16 raw bits. Haar is checked to be invertible.
-# usage: python3 thumb_53_vs_haar.py dir_xd128
+# usage: python3 thumb_53_vs_haar.py dir_xdM [M=128]  (M = MINS the dump was made with)
 import sys, glob, numpy as np
 from ll_stop import levels, bands
 from thumb_med_vs_pyr import H0, zz, lift1d
+MINS = int(sys.argv[2]) if len(sys.argv) > 2 else 128
 
 def haar(x):
     n = x.shape[-1]
@@ -27,7 +28,7 @@ T = {'5/3': [0] * 8, 'haar': [0] * 8}; tot = {'5/3': 0, 'haar': 0}; rows = []
 for fn in sorted(glob.glob(sys.argv[1] + '/*.bin')):
     name = fn.split('/')[-1][:-4]
     hd = np.fromfile(fn, dtype=np.int32, count=2); W, H = int(hd[0]), int(hd[1])
-    pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W); lw, lh = levels(W, H, 128); L = len(lw) - 1
+    pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W); lw, lh = levels(W, H, MINS); L = len(lw) - 1
     r = {'5/3': 0, 'haar': 0}
     for p in range(3):
         ll = bands(pl[p], W, lw, lh)[0][(L + 1, 0)].astype(np.int64)
@@ -56,6 +57,6 @@ for k in range(0, 5):
     t = 0.0
     for fn in sorted(glob.glob(sys.argv[1] + '/*.bin')):
         hd = np.fromfile(fn, dtype=np.int32, count=2); W, H = int(hd[0]), int(hd[1])
-        pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W); lw, lh = levels(W, H, 128); L = len(lw) - 1
+        pl = np.fromfile(fn, dtype=np.int16, offset=8).reshape(3, H, W); lw, lh = levels(W, H, MINS); L = len(lw) - 1
         for p in range(3): t += bits_mix(bands(pl[p], W, lw, lh)[0][(L + 1, 0)], k)
     print('| k = %d | %.0f | %+.2f%% |' % (k, t / 8, 100 * (t / tot['5/3'] - 1)))
