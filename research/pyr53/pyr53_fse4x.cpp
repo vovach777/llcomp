@@ -1150,6 +1150,11 @@ static void fill_par_kc(const int16_t* P, int W, int H, int pi, const std::vecto
     for (; i < n; i++) kcp[i] = act1_to_cls(src[i], nt);
 }
 
+// QSTAT=1: per detail level, QUADCTX bands: symbols, total bytes, header bytes (tableLog, mask, NCount); printed at exit
+static double g_qn[8], g_qb[8], g_qh[8], g_qall;
+static struct QStat { ~QStat() { if (!getenv("QSTAT")) return; double tb = 0; for (int l = 0; l < 8; l++) tb += g_qb[l];
+    fprintf(stderr, "QSTAT level  symbols  bytes  header  header%%ofLevel  levelShare%%ofFile  header%%ofFile\n");
+    for (int l = 0; l < 8; l++) if (g_qn[l]) fprintf(stderr, "QSTAT %d %12.0f %10.0f %8.0f %8.2f %8.2f %8.3f\n", l + 1, g_qn[l], g_qb[l], g_qh[l], 100 * g_qh[l] / g_qb[l], 100 * g_qb[l] / g_qall, 100 * g_qh[l] / g_qall); } } g_qstat_printer;
 static void enc_quadctx_sw(Out& o, int16_t* const p[3], int pi, int W, int H, const std::vector<BandIP>& bs, size_t bi, std::vector<uint8_t>& t) {
     const BandIP& b = bs[bi]; const int w = b.w, h = b.h; const size_t n = (size_t)w * h; const int nc = prectx_nc(n);
     if (n < 4) {
@@ -1298,6 +1303,7 @@ static void enc_quadctx_sw(Out& o, int16_t* const p[3], int pi, int W, int H, co
         size_t hh = FSE_writeNCount(dst + hd, cap - hd, norm, mx[c], tl);
         if (FSE_isError(hh)) throw std::runtime_error("ncount");
         hd += hh;
+        if (getenv("QSTAT")) g_qh[b.l] += hh;
         FSE_CTable* ct_c = &ct[c * cts];
         if (FSE_isError(FSE_buildCTableU16(ct_c, norm, mx[c], tl))) throw std::runtime_error("ctable");
         FSE_CState_t tmpst; FSE_initCState(&tmpst, ct_c);
@@ -1543,7 +1549,7 @@ static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<ui
         else if (fastrice_band(b, bi)) { if (g_fastrice == 1) enc_fastrice(o, p, int(pi), W, H, bs, bi); else enc_hybrid(o, p, int(pi), W, H, bs, bi, t); continue; }
         else if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; enc_rice(o, P, W, bs, bi, kc, t); continue; }
         else if (joint) continue;                                        // detail bands: jointly below
-        else if (ctx_band(bi) && g_quadctx) { enc_quadctx_sw(o, p, int(pi), W, H, bs, bi, t); continue; }
+        else if (ctx_band(bi) && g_quadctx) { const size_t o0 = o.b.size(); enc_quadctx_sw(o, p, int(pi), W, H, bs, bi, t); if (getenv("QSTAT")) { g_qb[bs[bi].l] += double(o.b.size() - o0) + 0; g_qn[bs[bi].l] += double(bs[bi].w) * bs[bi].h; } continue; }
         else if (ctx_band(bi) && g_prectx && g_ctxsw) { enc_prectx_sw(o, p, int(pi), W, H, bs, bi, t); continue; }
         else if (ctx_band(bi) && g_prectx) { thread_local CtxBuf cb; enc_prectx_cs(o, p, int(pi), W, bs, bi, cb, t); continue; }
         else if (ctx_band(bi) && g_ctxsw) { enc_ctxsw(o, P, W, bs, bi, t); continue; }

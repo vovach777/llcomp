@@ -101,6 +101,7 @@ int main(int argc, char** argv) {
             if (g_mode >= 2) { b = enc_t2(rgb.data(), W, H, a1, a2); d = dec_t2(b, a3, a4); } else { b = enc_t1(rgb.data(), W, H, a1, a2); d = dec_t1(b, a3, a4); }
             exf = std::min(exf, a1); een = std::min(een, a2); dxf = std::min(dxf, a3); den = std::min(den, a4); tf = std::min(tf, g_tf); }
         double mp = (double)W * H / 1e6;
+        g_qall += double(b.size());
         printf("%-24s %dx%d %9zu bytes %.3f bpp ok=%d | enc xf %.1f + ent %.1f ms = %.0f MP/s | dec ent %.1f (fse4 %.1f) + xf %.1f ms = %.0f MP/s\n", strrchr(argv[a], '/') ? strrchr(argv[a], '/') + 1 : argv[a], W, H, b.size(), 8.0 * b.size() / (W * H), d == rgb,
             exf * 1e3, een * 1e3, mp / (exf + een), den * 1e3, tf * 1e3, dxf * 1e3, mp / (den + dxf));
         tr += W * H * 3; to += b.size();
