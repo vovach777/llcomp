@@ -120,7 +120,7 @@ static const int NG=32;   // table slots per set (NCLS used)
 // 4 sets: Y detail, Y LL, chroma detail, chroma LL
 struct Ctx{ int W,H,L; std::vector<int> lw,lh; };   // level sizes: region at level l (0 = full)
 static Ctx levels(int W,int H){ Ctx c; c.W=W;c.H=H; c.lw.push_back(W); c.lh.push_back(H);
-    while(std::min(c.lw.back(),c.lh.back())>(getenv("MINS")?atoi(getenv("MINS")):64) && (int)c.lw.size()<7){ c.lw.push_back((c.lw.back()+1)/2); c.lh.push_back((c.lh.back()+1)/2); }
+    const bool use_mins = getenv("MINS") != nullptr && getenv("MAXA") == nullptr; const size_t maxa = getenv("MAXA") ? size_t(atoi(getenv("MAXA"))) : 4096u; const int mins = getenv("MINS") ? atoi(getenv("MINS")) : 64; while((use_mins ? (std::min(c.lw.back(),c.lh.back()) > mins) : (size_t(c.lw.back())*c.lh.back() > maxa && std::min(c.lw.back(),c.lh.back()) > 4)) && (int)c.lw.size()<8){ c.lw.push_back((c.lw.back()+1)/2); c.lh.push_back((c.lh.back()+1)/2); }
     c.L=(int)c.lw.size()-1; return c; }
 
 // visit order (identical in encoder and decoder): LL of level L, then for l=L..1 subbands HL, LH, HH (raster).

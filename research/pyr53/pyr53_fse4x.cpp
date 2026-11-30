@@ -1535,6 +1535,7 @@ static void dec_prectx_cs(In& in, int16_t* const p[3], int pi, int W, const std:
 #endif
     }
 }
+#include "ll_l1e25.h"
 static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<uint16_t>& s, std::vector<uint8_t>& t) {
     Ctx c = levels(W, H); auto bs = bands_ip(c); if (s.size() < (size_t)W * H) s.resize((size_t)W * H);
     const bool joint = g_ctx > 0 && !g_prectx && g_ctxsw && g_ctxj;
@@ -1542,6 +1543,7 @@ static void enc_planes(int16_t* const p[3], int W, int H, Out& o, std::vector<ui
     for (size_t pi = 0; pi < 3; pi++) { int16_t* P = p[pi]; size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; const bool mg = merged(bs, bi);
         if (!mg || (bi - 1) % 3 == 0) k = 0;
         g_sp = int(pi); g_sl = bi == 0 ? c.L : b.l + 1; g_sb = bi == 0 ? 0 : int((bi - 1) % 3) + 1;
+        if (bi == 0 && g_lle25) { lle25::enc_ll(o, p, int(pi), W, b, t); continue; }
         if (bi == 0) { for (int y = 0; y < b.h; y++) { const int16_t* r = brow(P, W, b, y); uint16_t* d = s.data() + k; k += b.w;
                 if (!y) { d[0] = zz16(r[0]); for (int x = 1; x < b.w; x++) d[x] = zz16(int16_t(r[x] - r[x - 1])); continue; }
                 const int16_t* u = brow(P, W, b, y - 1); d[0] = zz16(int16_t(r[0] - u[0]));
@@ -1564,6 +1566,7 @@ static void dec_planes(In& in, int16_t* const p[3], int W, int H, std::vector<ui
     g_pc.pi = -1;
     for (int pi = 0; pi < 3; pi++) { int16_t* P = p[pi]; size_t k = 0; for (size_t bi = 0; bi < bs.size(); bi++) { const BandIP& b = bs[bi]; size_t n = (size_t)b.w * b.h; const bool mg = merged(bs, bi);
         if (joint && bi > 0 && !rice_band(b, bi)) continue;
+        if (bi == 0 && g_lle25) { double tf = now(); lle25::dec_ll(in, p, pi, W, b); g_tf += now() - tf; continue; }
         if (fastrice_band(b, bi)) { if (g_fastrice == 1) dec_fastrice(in, p, pi, W, H, bs, bi); else dec_hybrid(in, p, pi, W, H, bs, bi); continue; }
         if (rice_band(b, bi)) { thread_local std::vector<uint8_t> kc; double tf = now(); dec_rice(in, P, W, bs, bi, kc); g_tf += now() - tf; continue; }
         if (ctx_band(bi) && g_quadctx) { dec_quadctx_sw(in, p, pi, W, H, bs, bi); continue; }
@@ -1583,7 +1586,7 @@ static void dec_planes(In& in, int16_t* const p[3], int W, int H, std::vector<ui
 static std::vector<uint8_t> enc_ip(const uint8_t* rgb, int W, int H, double& txf, double& tent) {
     Ctx c = levels(W, H); size_t N = (size_t)W * H; std::vector<std::vector<int16_t>> p(3, std::vector<int16_t>(N)); xf16::Work wk;
     double t0 = now(); xf16::rct(rgb, N, p[0].data(), p[1].data(), p[2].data());
-    for (auto& P : p) for (int l = 0; l < c.L; l++) xf16::fwd2_ip(P.data(), (size_t)W << l, c.lw[l], c.lh[l], wk);
+    for (auto& P : p) fwd_pyramid_ip(P.data(), W, c, wk);
     txf = now() - t0; t0 = now();
     if (const char* fn = getenv("XDUMP")) { FILE* f = fopen(fn, "wb"); int32_t hd[2] = {W, H}; fwrite(hd, 4, 2, f); for (auto& P : p) fwrite(P.data(), 2, N, f); fclose(f); }   // transformed planes, in-place layout
     Out o; o.raw(&W, 4); o.raw(&H, 4); std::vector<uint16_t> s(N); std::vector<uint8_t> t; int16_t* const pp[3] = {p[0].data(), p[1].data(), p[2].data()};
@@ -1596,7 +1599,7 @@ static std::vector<uint8_t> dec_ip(const std::vector<uint8_t>& buf, double& txf,
     double t0 = now(); std::vector<uint16_t> s(N); g_tf = 0; int16_t* const pp[3] = {p[0].data(), p[1].data(), p[2].data()};
     dec_planes(in, pp, W, H, s);
     tent = now() - t0; t0 = now();
-    for (auto& P : p) for (int l = c.L - 1; l >= 0; l--) xf16::inv2_ip(P.data(), (size_t)W << l, c.lw[l], c.lh[l], wk);
+    for (auto& P : p) inv_pyramid_ip(P.data(), W, c, wk);
     std::vector<uint8_t> rgb(N * 3); xf16::irct(p[0].data(), p[1].data(), p[2].data(), N, rgb.data());
     txf = now() - t0; return rgb;
 }

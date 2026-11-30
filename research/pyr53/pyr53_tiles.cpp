@@ -28,7 +28,7 @@ static std::vector<uint8_t> enc_t1(const uint8_t* rgb, int W, int H, double& txf
         int w = std::min(g_ts, W - x0), h = std::min(g_ts, H - y0); Ctx c = levels(w, h);
         double t0 = now();
         for (int y = 0; y < h; y++) xf16::rct(rgb + ((size_t)(y0 + y) * W + x0) * 3, w, P[0] + (size_t)y * w, P[1] + (size_t)y * w, P[2] + (size_t)y * w);
-        for (int k = 0; k < 3; k++) for (int l = 0; l < c.L; l++) xf16::fwd2_ip(P[k], (size_t)w << l, c.lw[l], c.lh[l], tb.wk);
+        for (int k = 0; k < 3; k++) fwd_pyramid_ip(P[k], w, c, tb.wk);
         double t1 = now(); size_t at = o.b.size(); o.b.resize(at + 4);
         enc_planes(P, w, h, o, tb.s, tb.t); uint32_t n = uint32_t(o.b.size() - at - 4); memcpy(&o.b[at], &n, 4);
         txf += t1 - t0; tent += now() - t1; }
@@ -41,7 +41,7 @@ static std::vector<uint8_t> dec_t1(const std::vector<uint8_t>& buf, double& txf,
         int w = std::min(ts, W - x0), h = std::min(ts, H - y0); Ctx c = levels(w, h);
         uint32_t n; memcpy(&n, in.take(4), 4); In ti{in.take(n), nullptr}; ti.e = ti.p + n;
         double t0 = now(); dec_planes(ti, P, w, h, tb.s); double t1 = now();
-        for (int k = 0; k < 3; k++) for (int l = c.L - 1; l >= 0; l--) xf16::inv2_ip(P[k], (size_t)w << l, c.lw[l], c.lh[l], tb.wk);
+        for (int k = 0; k < 3; k++) inv_pyramid_ip(P[k], w, c, tb.wk);
         for (int y = 0; y < h; y++) xf16::irct(P[0] + (size_t)y * w, P[1] + (size_t)y * w, P[2] + (size_t)y * w, w, rgb.data() + ((size_t)(y0 + y) * W + x0) * 3);
         tent += t1 - t0; txf += now() - t1; }
     return rgb;
